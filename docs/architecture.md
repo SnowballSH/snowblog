@@ -68,6 +68,11 @@ the server.
   typst 0.15: `VirtualPath` normalization rejects escaping paths before the
   `World` is consulted; the `World` additionally serves project files only
   from the post's own in-memory asset set.
+- Typst memoizes compilation in a process-global cache that only shrinks
+  when asked. Every render ends with `comemo::evict`, which drops results
+  unused for `MEMOIZED_RENDER_GENERATIONS` renders: consecutive previews of
+  one draft still reuse each other's work, and resident memory stays
+  bounded however many previews an editing session sends.
 
 ## Invariants
 
