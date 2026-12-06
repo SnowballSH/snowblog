@@ -21,6 +21,7 @@ use crate::domain::{Diagnostic, Severity};
 use world::PostWorld;
 
 const RENDERER_VERSION: &str = env!("SNOWBLOG_TYPST_VERSION");
+const MEMOIZED_RENDER_GENERATIONS: usize = 8;
 const DEVELOPMENT_WARNING: &str = "html export is under active development and incomplete";
 
 #[derive(Clone, Debug, Default)]
@@ -128,19 +129,9 @@ impl Renderer {
 
         let compile = tokio::task::spawn_blocking(move || {
             let world = PostWorld::new(library, fonts, source, assets, package_root);
-            let result = typst::compile::<HtmlDocument>(&world);
-            let warnings = convert_diagnostics(&result.warnings);
-            match result.output {
-                Ok(document) => match typst_html::html(&document, &HtmlOptions { pretty: false }) {
-                    Ok(html) => RenderOutcome::Success { html, warnings },
-                    Err(errors) => RenderOutcome::Failure {
-                        diagnostics: convert_diagnostics(&errors),
-                    },
-                },
-                Err(errors) => RenderOutcome::Failure {
-                    diagnostics: convert_diagnostics(&errors),
-                },
-            }
+            let outcome = compile_to_html(&world);
+            comemo::evict(MEMOIZED_RENDER_GENERATIONS);
+            outcome
         });
 
         let outcome = match tokio::time::timeout(self.limits.timeout, compile).await {
@@ -163,6 +154,22 @@ impl Renderer {
             }
             other => other,
         }
+    }
+}
+
+fn compile_to_html(world: &PostWorld) -> RenderOutcome {
+    let result = typst::compile::<HtmlDocument>(world);
+    let warnings = convert_diagnostics(&result.warnings);
+    match result.output {
+        Ok(document) => match typst_html::html(&document, &HtmlOptions { pretty: false }) {
+            Ok(html) => RenderOutcome::Success { html, warnings },
+            Err(errors) => RenderOutcome::Failure {
+                diagnostics: convert_diagnostics(&errors),
+            },
+        },
+        Err(errors) => RenderOutcome::Failure {
+            diagnostics: convert_diagnostics(&errors),
+        },
     }
 }
 
