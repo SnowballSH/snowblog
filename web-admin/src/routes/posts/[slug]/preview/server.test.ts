@@ -33,9 +33,12 @@ vi.mock('#lib/server/audit.js', () => ({ recordAudit }));
 const { ApiError } = await import('#lib/server/client.js');
 const { POST } = await import('./+server.js');
 
+const requestSignal = new AbortController().signal;
+
 function jsonRequest(body: unknown): Request {
 	return {
-		json: async () => body
+		json: async () => body,
+		signal: requestSignal
 	} as unknown as Request;
 }
 
@@ -60,7 +63,7 @@ describe('POST /posts/[slug]/preview', () => {
 
 		const response = await POST(event({ source: '= hi' }));
 
-		expect(preview).toHaveBeenCalledWith('my-post', '= hi');
+		expect(preview).toHaveBeenCalledWith('my-post', '= hi', requestSignal);
 		expect(response.status).toBe(200);
 		await expect(response.json()).resolves.toEqual(result);
 		expect(recordAudit).toHaveBeenCalledWith(
@@ -143,6 +146,20 @@ describe('POST /posts/[slug]/preview', () => {
 				outcome: 'failed',
 				status: 400
 			})
+		);
+	});
+
+	it('answers 504 when the preview call times out', async () => {
+		preview.mockRejectedValue(
+			new ApiError({ status: 504, title: 'Gateway Timeout', detail: 'no response' }, false)
+		);
+
+		const response = await POST(event({ source: '= hi' }));
+
+		expect(response.status).toBe(504);
+		await expect(response.json()).resolves.toEqual({ message: 'no response' });
+		expect(recordAudit).toHaveBeenCalledWith(
+			expect.objectContaining({ action: 'preview', outcome: 'failed', status: 504 })
 		);
 	});
 

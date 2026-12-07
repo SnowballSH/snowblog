@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { AdminApi, ApiError } from './client.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AdminApi, ApiError, MUTATION_TIMEOUT_MS, READ_TIMEOUT_MS } from './client.js';
 
 const config = {
 	apiUrl: 'http://api.test',
@@ -22,6 +22,32 @@ function htmlResponse(status: number, body: string): Response {
 		status,
 		headers: { 'content-type': 'text/html' }
 	});
+}
+
+const hangUntilAborted: typeof fetch = (_input, init) =>
+	new Promise((_resolve, reject) => {
+		const signal = init?.signal;
+		signal?.addEventListener('abort', () => reject(signal.reason));
+	});
+
+function fakeTimerTimeoutSignal(ms: number): AbortSignal {
+	const controller = new AbortController();
+	setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+	return controller.signal;
+}
+
+interface Settlement {
+	settled: () => boolean;
+	outcome: Promise<unknown>;
+}
+
+function settlement(attempt: Promise<unknown>): Settlement {
+	let settled = false;
+	const markSettled = (value: unknown): unknown => {
+		settled = true;
+		return value;
+	};
+	return { settled: () => settled, outcome: attempt.then(markSettled, markSettled) };
 }
 
 describe('AdminApi', () => {
@@ -80,5 +106,63 @@ describe('AdminApi', () => {
 		const api = new AdminApi(config, fetchFn);
 		const result = await api.preview('s', 'src');
 		expect(result.status).toBe('failed');
+	});
+});
+
+describe('AdminApi timeouts', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	function hangingApi(): AdminApi {
+		vi.useFakeTimers();
+		vi.spyOn(AbortSignal, 'timeout').mockImplementation(fakeTimerTimeoutSignal);
+		return new AdminApi(config, hangUntilAborted);
+	}
+
+	it('maps an unanswered read onto a 504 ApiError once the read timeout elapses', async () => {
+		const attempt = settlement(hangingApi().listPosts());
+
+		await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1);
+		expect(attempt.settled()).toBe(false);
+
+		await vi.advanceTimersByTimeAsync(1);
+		const error = await attempt.outcome;
+		expect(error).toBeInstanceOf(ApiError);
+		expect(error).toMatchObject({ conflict: false, problem: { status: 504 } });
+	});
+
+	it('gives mutations the long timeout before mapping them onto a 504 ApiError', async () => {
+		const attempt = settlement(hangingApi().publish('s', 3));
+
+		await vi.advanceTimersByTimeAsync(MUTATION_TIMEOUT_MS - 1);
+		expect(attempt.settled()).toBe(false);
+
+		await vi.advanceTimersByTimeAsync(1);
+		const error = await attempt.outcome;
+		expect(error).toBeInstanceOf(ApiError);
+		expect(error).toMatchObject({ conflict: false, problem: { status: 504 } });
+	});
+
+	it('gives preview the long timeout', async () => {
+		const attempt = settlement(hangingApi().preview('s', 'src'));
+
+		await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS);
+		expect(attempt.settled()).toBe(false);
+
+		await vi.advanceTimersByTimeAsync(MUTATION_TIMEOUT_MS - READ_TIMEOUT_MS);
+		expect(await attempt.outcome).toMatchObject({ problem: { status: 504 } });
+	});
+
+	it('propagates a caller abort to the preview request as an abort, not a timeout', async () => {
+		const caller = new AbortController();
+		const attempt = settlement(hangingApi().preview('s', 'src', caller.signal));
+
+		caller.abort();
+		const error = await attempt.outcome;
+		expect(error).not.toBeInstanceOf(ApiError);
+		expect(error).toBeInstanceOf(DOMException);
+		expect((error as DOMException).name).toBe('AbortError');
 	});
 });

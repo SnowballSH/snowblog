@@ -1,5 +1,7 @@
 import { PAGE_SIZE, type PostDetail, type PostListPage, type PostSummary } from './types.js';
 
+export const READ_TIMEOUT_MS = 10_000;
+
 export class ApiError extends Error {
 	constructor(
 		public readonly status: number,
@@ -18,17 +20,33 @@ export function apiBase(): string {
 	return base.replace(/\/+$/, '');
 }
 
-async function request(fetchFn: typeof fetch, path: string): Promise<Response> {
+function isTimeout(cause: unknown): boolean {
+	return cause instanceof Error && cause.name === 'TimeoutError';
+}
+
+function transportError(path: string, cause: unknown): ApiError {
+	return isTimeout(cause)
+		? new ApiError(504, `snowblog API timed out after ${READ_TIMEOUT_MS} ms for ${path}`)
+		: new ApiError(502, `snowblog API unreachable: ${String(cause)}`);
+}
+
+async function requestJson<T>(fetchFn: typeof fetch, path: string): Promise<T> {
 	let response: Response;
 	try {
-		response = await fetchFn(`${apiBase()}${path}`);
+		response = await fetchFn(`${apiBase()}${path}`, {
+			signal: AbortSignal.timeout(READ_TIMEOUT_MS)
+		});
 	} catch (cause) {
-		throw new ApiError(502, `snowblog API unreachable: ${String(cause)}`);
+		throw transportError(path, cause);
 	}
 	if (!response.ok) {
 		throw new ApiError(response.status, `snowblog API responded ${response.status} for ${path}`);
 	}
-	return response;
+	try {
+		return (await response.json()) as T;
+	} catch (cause) {
+		throw transportError(path, cause);
+	}
 }
 
 export async function fetchPostList(fetchFn: typeof fetch, page: number): Promise<PostListPage> {
@@ -36,8 +54,10 @@ export async function fetchPostList(fetchFn: typeof fetch, page: number): Promis
 		throw new ApiError(404, `no such page: ${page}`);
 	}
 	const offset = (page - 1) * PAGE_SIZE;
-	const response = await request(fetchFn, `/api/v1/posts?limit=${PAGE_SIZE + 1}&offset=${offset}`);
-	const body = (await response.json()) as { posts: PostSummary[] };
+	const body = await requestJson<{ posts: PostSummary[] }>(
+		fetchFn,
+		`/api/v1/posts?limit=${PAGE_SIZE + 1}&offset=${offset}`
+	);
 	return {
 		posts: body.posts.slice(0, PAGE_SIZE),
 		page,
@@ -51,6 +71,5 @@ export async function fetchPost(
 	language?: string
 ): Promise<PostDetail> {
 	const query = language ? `?language=${encodeURIComponent(language)}` : '';
-	const response = await request(fetchFn, `/api/v1/posts/${encodeURIComponent(slug)}${query}`);
-	return (await response.json()) as PostDetail;
+	return requestJson<PostDetail>(fetchFn, `/api/v1/posts/${encodeURIComponent(slug)}${query}`);
 }
