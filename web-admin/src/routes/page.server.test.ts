@@ -58,6 +58,9 @@ function post(overrides: Partial<Record<string, unknown>> = {}) {
 		renders: [],
 		assets: [],
 		freshness: [],
+		published: null,
+		has_unpublished_changes: false,
+		unpublished_changes: null,
 		...overrides
 	};
 }

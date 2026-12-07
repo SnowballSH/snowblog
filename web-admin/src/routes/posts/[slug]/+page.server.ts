@@ -241,6 +241,27 @@ export const actions: Actions = {
 		return { ok: true, auditId, message: 'post published' };
 	},
 
+	discardDraft: async ({ request, params, locals, fetch }) => {
+		const form = await request.formData();
+		const revision = parseRevision(form);
+		if (revision === null) return invalidRevision(locals, 'discardDraft', params.slug);
+
+		const api = new AdminApi(getConfig(), fetch);
+		const result = await runMutation(locals, 'discardDraft', params.slug, () =>
+			api.discardDraft(params.slug, revision)
+		);
+		if (!result.success) return result.failure;
+
+		const auditId = recordAudit({
+			user: locals.user,
+			action: 'discardDraft',
+			slug: params.slug,
+			outcome: 'ok',
+			status: 200
+		});
+		return { ok: true, auditId, message: 'draft discarded; back to the published version' };
+	},
+
 	unpublish: async ({ request, params, locals, fetch }) => {
 		const form = await request.formData();
 		const revision = parseRevision(form);

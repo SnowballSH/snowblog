@@ -18,10 +18,16 @@ pub enum StoreOperation {
     GetAsset,
     GetAssets,
     ReplaceRender,
+    GetPublished,
+    ListPublished,
+    GetPublishedAsset,
+    GetPublishedAssets,
+    ReplacePublishedRender,
+    DiscardDraft,
 }
 
 impl StoreOperation {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 19] = [
         Self::GetPost,
         Self::ListPosts,
         Self::CreatePost,
@@ -35,6 +41,12 @@ impl StoreOperation {
         Self::GetAsset,
         Self::GetAssets,
         Self::ReplaceRender,
+        Self::GetPublished,
+        Self::ListPublished,
+        Self::GetPublishedAsset,
+        Self::GetPublishedAssets,
+        Self::ReplacePublishedRender,
+        Self::DiscardDraft,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -52,6 +64,12 @@ impl StoreOperation {
             Self::GetAsset => "get_asset",
             Self::GetAssets => "get_assets",
             Self::ReplaceRender => "replace_render",
+            Self::GetPublished => "get_published",
+            Self::ListPublished => "list_published",
+            Self::GetPublishedAsset => "get_published_asset",
+            Self::GetPublishedAssets => "get_published_assets",
+            Self::ReplacePublishedRender => "replace_published_render",
+            Self::DiscardDraft => "discard_draft",
         }
     }
 }

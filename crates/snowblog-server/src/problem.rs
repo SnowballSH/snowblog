@@ -89,6 +89,11 @@ impl From<StoreError> for Problem {
                 "default_language",
                 "the default language must keep a translation",
             ),
+            StoreError::NotPublished => Self::new(
+                StatusCode::CONFLICT,
+                "not_published",
+                "the post has no published copy to restore",
+            ),
             StoreError::Constraint(detail) => Self::internal(detail),
             StoreError::Db(error) => Self::internal(error.to_string()),
         }

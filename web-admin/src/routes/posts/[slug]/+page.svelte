@@ -15,12 +15,15 @@
 	} from 'foundationui/svelte';
 	import OutcomeBanner from '#lib/components/OutcomeBanner.svelte';
 	import ConflictNotice from '#lib/components/ConflictNotice.svelte';
+	import { describeChanges, draftState } from '#lib/api/draft-state.js';
 	import type { PreviewResult } from '#lib/api/types.js';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	const post = $derived(data.post);
+	const draft = $derived(draftState(post));
+	const changedParts = $derived(describeChanges(post.unpublished_changes));
 
 	interface PreviewState {
 		loading: boolean;
@@ -106,6 +109,9 @@
 		<div class="flex items-center gap-3">
 			<h1 class="font-display text-xl font-semibold text-ink">{post.slug}</h1>
 			<Badge tone={post.status === 'published' ? 'aurora' : 'neutral'}>{post.status}</Badge>
+			{#if draft === 'changed'}
+				<Badge tone="accent">unpublished changes</Badge>
+			{/if}
 			<span class="text-sm text-ink-muted">revision {post.revision}</span>
 		</div>
 		<Link href={resolve('/')}>Back to posts</Link>
@@ -114,6 +120,16 @@
 	<OutcomeBanner result={form} />
 	{#if form?.conflict}
 		<ConflictNotice slug={post.slug} message={form.message} />
+	{/if}
+
+	{#if draft === 'changed'}
+		<Callout tone="info" class="flex flex-col gap-1">
+			<p class="font-semibold text-ink">This draft differs from the published version</p>
+			<p class="text-sm">
+				Readers still see the version published at revision {post.published?.revision}. Saved
+				changes ({changedParts.join('; ')}) go live only when you publish them.
+			</p>
+		</Callout>
 	{/if}
 
 	{#if warnings.length > 0}
@@ -158,7 +174,21 @@
 		<div class="flex flex-wrap gap-3">
 			<form method="POST" action="?/publish" use:enhance>
 				<input type="hidden" name="revision" value={post.revision} />
-				<Button type="submit" disabled={post.status === 'published'}>Publish</Button>
+				<Button type="submit" disabled={draft === 'in-sync'}>
+					{draft === 'changed' ? 'Publish changes' : 'Publish'}
+				</Button>
+			</form>
+			<form
+				method="POST"
+				action="?/discardDraft"
+				use:enhance={confirmSubmit(
+					'Discard every saved change since the last publish? The draft returns to the published version.'
+				)}
+			>
+				<input type="hidden" name="revision" value={post.revision} />
+				<Button type="submit" variant="secondary" disabled={draft !== 'changed'}>
+					Discard draft
+				</Button>
 			</form>
 			<form method="POST" action="?/unpublish" use:enhance>
 				<input type="hidden" name="revision" value={post.revision} />
@@ -246,7 +276,7 @@
 						{#if preview.loading}
 							<Spinner size="sm" /> Previewing…
 						{:else}
-							Preview {translation.language}
+							Preview {translation.language} draft
 						{/if}
 					</Button>
 

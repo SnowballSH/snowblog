@@ -22,6 +22,7 @@
 	let title = $derived(data.translation.title);
 	let description = $derived(data.translation.description);
 	let source = $derived(data.translation.source);
+	let unpublishedChanges = $derived(data.post.has_unpublished_changes);
 	let saving = $state(false);
 	let formEl: HTMLFormElement | undefined;
 
@@ -123,6 +124,7 @@
 			saving = false;
 			if (result.type === 'success' && result.data && typeof result.data.revision === 'number') {
 				revision = result.data.revision;
+				unpublishedChanges = result.data.hasUnpublishedChanges === true;
 				baseline = submitted;
 			}
 			await update({ reset: false, refreshAll: false });
@@ -176,6 +178,9 @@
 
 			<Badge tone="neutral">{language}</Badge>
 			<span class="text-xs text-ink-muted">revision {revision}</span>
+			{#if unpublishedChanges}
+				<Badge tone="accent">unpublished changes</Badge>
+			{/if}
 		</div>
 		<div class="flex items-center gap-3">
 			{#if saving}
@@ -222,7 +227,7 @@
 
 		<div class="flex min-h-0 flex-col">
 			<div class="flex items-center gap-2 border-b border-line px-4 py-1.5">
-				<span class="text-xs font-semibold text-ink-secondary">Preview</span>
+				<span class="text-xs font-semibold text-ink-secondary">Draft preview</span>
 				{#if previewLoading}
 					<Spinner size="sm" />
 					<span class="text-xs text-ink-muted">compiling…</span>

@@ -139,6 +139,14 @@ export class AdminApi {
 		);
 	}
 
+	async discardDraft(slug: string, revision: number): Promise<AdminPost> {
+		return this.request<AdminPost>(
+			'POST',
+			`/api/v1/admin/posts/${encodeURIComponent(slug)}/discard`,
+			{ revision }
+		);
+	}
+
 	async unpublish(slug: string, revision: number): Promise<AdminPost> {
 		return this.request<AdminPost>(
 			'POST',

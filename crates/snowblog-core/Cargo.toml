@@ -25,4 +25,5 @@ typst-syntax.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 metrics-exporter-prometheus.workspace = true

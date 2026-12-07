@@ -255,8 +255,8 @@ pub async fn rerender(args: RerenderArgs) -> anyhow::Result<()> {
     let reports = service.rerender(scope).await?;
     for report in &reports {
         println!(
-            "{} [{}]: {:?}",
-            report.slug, report.language, report.outcome
+            "{} [{}] {:?}: {:?}",
+            report.slug, report.language, report.copy, report.outcome
         );
     }
     Ok(())
