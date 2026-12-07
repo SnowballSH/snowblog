@@ -125,7 +125,7 @@
 				revision = result.data.revision;
 				baseline = submitted;
 			}
-			await update({ invalidateAll: false });
+			await update({ reset: false, refreshAll: false });
 		};
 	};
 

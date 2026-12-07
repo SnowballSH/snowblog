@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
+	import { enhance, type SubmitFunction } from '$app/forms';
 	import { resolve } from '$app/paths';
 	import {
 		Badge,
@@ -87,6 +87,8 @@
 		};
 	}
 
+	const keepEditedValues: SubmitFunction = () => ({ update }) => update({ reset: false });
+
 	function shortHash(hash: string): string {
 		return hash.length > 12 ? `${hash.slice(0, 12)}…` : hash;
 	}
@@ -122,7 +124,12 @@
 
 	<Panel tier="raised" class="flex flex-col gap-3">
 		<h2 class="font-display text-lg font-semibold text-ink">Metadata</h2>
-		<form method="POST" action="?/saveMeta" use:enhance class="flex flex-col gap-3">
+		<form
+			method="POST"
+			action="?/saveMeta"
+			use:enhance={keepEditedValues}
+			class="flex flex-col gap-3"
+		>
 			<input type="hidden" name="revision" value={post.revision} />
 			<label class="flex flex-col gap-1 text-sm text-ink-secondary">
 				slug
@@ -189,7 +196,12 @@
 						<Link href={resolve(`posts/${post.slug}/write/${translation.language}`)}>Write</Link>
 					</div>
 				</div>
-				<form method="POST" action="?/saveTranslation" use:enhance class="flex flex-col gap-3">
+				<form
+					method="POST"
+					action="?/saveTranslation"
+					use:enhance={keepEditedValues}
+					class="flex flex-col gap-3"
+				>
 					<input type="hidden" name="revision" value={post.revision} />
 					<input type="hidden" name="language" value={translation.language} />
 					<label class="flex flex-col gap-1 text-sm text-ink-secondary">
