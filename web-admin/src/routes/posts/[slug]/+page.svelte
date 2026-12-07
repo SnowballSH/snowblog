@@ -87,7 +87,10 @@
 		};
 	}
 
-	const keepEditedValues: SubmitFunction = () => ({ update }) => update({ reset: false });
+	const keepEditedValues: SubmitFunction =
+		() =>
+		({ update }) =>
+			update({ reset: false });
 
 	function shortHash(hash: string): string {
 		return hash.length > 12 ? `${hash.slice(0, 12)}…` : hash;
