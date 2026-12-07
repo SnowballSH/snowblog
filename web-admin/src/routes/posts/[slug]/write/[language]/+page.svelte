@@ -125,7 +125,7 @@
 				revision = result.data.revision;
 				baseline = submitted;
 			}
-			await update({ invalidateAll: false });
+			await update({ reset: false, refreshAll: false });
 		};
 	};
 
@@ -148,6 +148,7 @@
 	function handleKeydown(event: KeyboardEvent): void {
 		if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
 		event.preventDefault();
+		if (event.repeat || saving) return;
 		formEl?.requestSubmit();
 	}
 </script>
