@@ -26,6 +26,12 @@ export const upstreamFailures = new client.Counter({
 	registers: [registry]
 });
 
+export const UNRESOLVED_ROUTE = 'unresolved';
+
+export function routeLabel(routeId: string | null): string {
+	return routeId ?? UNRESOLVED_ROUTE;
+}
+
 export function observeRequest(
 	method: string,
 	route: string,

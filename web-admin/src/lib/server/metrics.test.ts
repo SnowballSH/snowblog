@@ -1,6 +1,12 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Server } from 'node:http';
-import { observeRequest, registry, startMetricsServer } from './metrics.js';
+import {
+	observeRequest,
+	registry,
+	routeLabel,
+	startMetricsServer,
+	UNRESOLVED_ROUTE
+} from './metrics.js';
 
 let server: Server | undefined;
 
@@ -22,6 +28,12 @@ describe('metrics', () => {
 		expect(body).toContain('snowblog_admin_upstream_failures_total 1');
 		expect(body).toContain('snowblog_admin_http_request_duration_seconds_bucket');
 		expect(body).toContain('process_cpu_user_seconds_total');
+	});
+
+	it('labels matched routes by id and every unmatched path with one constant', () => {
+		expect(routeLabel('/posts/[slug]')).toBe('/posts/[slug]');
+		expect(routeLabel(null)).toBe(UNRESOLVED_ROUTE);
+		expect(UNRESOLVED_ROUTE).toBe('unresolved');
 	});
 
 	it('serves the registry over its own listener and 404s elsewhere', async () => {
