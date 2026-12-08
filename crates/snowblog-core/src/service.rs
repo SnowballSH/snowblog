@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -217,7 +217,11 @@ impl BlogService {
         expected: Revision,
         asset: AssetInput,
     ) -> Result<SaveOutcome, ServiceError> {
-        let record = self.store.upsert_asset(slug, expected, asset).await?;
+        let budget = self.renderer.limits().max_post_asset_bytes as u64;
+        let record = self
+            .store
+            .upsert_asset_within(slug, expected, asset, Some(budget))
+            .await?;
         self.render_all(record).await
     }
 
@@ -241,11 +245,9 @@ impl BlogService {
             .get_post(slug)
             .await?
             .ok_or(StoreError::NotFound)?;
-        let assets = self.store.get_assets(slug).await?;
-        let render_input = self.render_input(&record.post.slug, source, assets);
-        let started = Instant::now();
-        let outcome = self.renderer.render(render_input).await;
-        let duration = started.elapsed();
+        let (outcome, duration) = self
+            .render_copy(&record.post.slug, source, PostCopy::Draft)
+            .await?;
         let metric_outcome = match &outcome {
             RenderOutcome::Success { .. } => MetricRenderOutcome::Success,
             RenderOutcome::Failure { .. } => MetricRenderOutcome::Failure,
@@ -378,12 +380,15 @@ impl BlogService {
                     match self.reusable_render(&refreshed_draft, &entry.language, &expected) {
                         Some(artifact) => Some(artifact),
                         None => {
-                            let assets = self.store.get_published_assets(slug).await?;
-                            let render_input =
-                                self.render_input(slug, translation.source.clone(), assets);
                             let compiled = self
-                                .compile_artifact(render_input, expected, RenderOperation::Rerender)
-                                .await
+                                .compile_artifact(
+                                    slug,
+                                    translation.source.clone(),
+                                    PostCopy::Published,
+                                    expected,
+                                    RenderOperation::Rerender,
+                                )
+                                .await?
                                 .ok();
                             record_render_attempt(
                                 RenderOperation::Rerender,
@@ -444,16 +449,40 @@ impl BlogService {
             })
     }
 
+    /// Renders `source` against one copy's assets. The compile slot is taken
+    /// before the assets are read, so renders waiting their turn hold no blobs.
+    async fn render_copy(
+        &self,
+        slug: &Slug,
+        source: String,
+        copy: PostCopy,
+    ) -> Result<(RenderOutcome, Duration), StoreError> {
+        let slot = match self.renderer.reserve().await {
+            Ok(slot) => slot,
+            Err(busy) => return Ok((busy, Duration::ZERO)),
+        };
+        let assets = match copy {
+            PostCopy::Draft => self.store.get_assets(slug).await?,
+            PostCopy::Published => self.store.get_published_assets(slug).await?,
+        };
+        let started = Instant::now();
+        let outcome = self
+            .renderer
+            .render_in(slot, self.render_input(slug, source, assets))
+            .await;
+        Ok((outcome, started.elapsed()))
+    }
+
     async fn compile_artifact(
         &self,
-        render_input: RenderInput,
+        slug: &Slug,
+        source: String,
+        copy: PostCopy,
         input_hash: String,
         operation: RenderOperation,
-    ) -> Result<RenderArtifact, Vec<Diagnostic>> {
-        let started = Instant::now();
-        let outcome = self.renderer.render(render_input).await;
-        let duration = started.elapsed();
-        match outcome {
+    ) -> Result<Result<RenderArtifact, Vec<Diagnostic>>, StoreError> {
+        let (outcome, duration) = self.render_copy(slug, source, copy).await?;
+        Ok(match outcome {
             RenderOutcome::Success { html, warnings } => {
                 record_render_duration(operation, MetricRenderOutcome::Success, duration);
                 Ok(RenderArtifact {
@@ -468,7 +497,7 @@ impl BlogService {
                 record_render_duration(operation, MetricRenderOutcome::Failure, duration);
                 Err(diagnostics)
             }
-        }
+        })
     }
 
     async fn render_all(&self, record: PostRecord) -> Result<SaveOutcome, ServiceError> {
@@ -499,12 +528,16 @@ impl BlogService {
             .ok_or(StoreError::NotFound)?
             .clone();
         let content = CopyContent::draft(record);
-        let assets = self.store.get_assets(&record.post.slug).await?;
-        let render_input = self.render_input(&record.post.slug, translation.source.clone(), assets);
         let expected = self.expected_hash(&content, &translation.source);
         let render = match self
-            .compile_artifact(render_input, expected, operation)
-            .await
+            .compile_artifact(
+                &record.post.slug,
+                translation.source.clone(),
+                PostCopy::Draft,
+                expected,
+                operation,
+            )
+            .await?
         {
             Ok(artifact) => {
                 #[cfg(test)]

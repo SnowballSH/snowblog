@@ -267,7 +267,7 @@ impl Store {
     ) -> Result<PostRecord, StoreError> {
         let started = Instant::now();
         let result = async {
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let locked = lock_post(&mut tx, slug, expected).await?;
             let restored = sqlx::query(
                 "UPDATE posts

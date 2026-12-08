@@ -71,8 +71,10 @@ pub async fn build_in(dir: TempDir, with_admin: bool) -> TestApp {
         asset_url_template: "/api/v1/posts/{slug}/assets/".to_string(),
         max_source_bytes: 512 * 1024,
         max_asset_bytes: 64 * 1024,
+        max_post_asset_bytes: 96 * 1024,
         max_html_bytes: 2 * 1024 * 1024,
         render_timeout_secs: 30,
+        max_concurrent_renders: 2,
     };
     let router = build_app(config.clone()).await.unwrap();
     TestApp {

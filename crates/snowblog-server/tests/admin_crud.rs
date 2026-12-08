@@ -355,3 +355,26 @@ async fn body_limit_rejections_are_problem_json() {
         "application/problem+json"
     );
 }
+
+#[tokio::test]
+async fn uploads_past_the_post_asset_budget_are_rejected_with_413() {
+    let app = app_with_admin().await;
+    create_post(&app, "budget").await;
+    let upload = |name: &str, revision: i64| {
+        with_if_match(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/admin/posts/budget/assets/{name}"))
+                .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from(vec![0u8; 60 * 1024]))
+                .unwrap(),
+            revision,
+        )
+    };
+    let (status, _) = send(&app, upload("first.bin", 1)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(&app, upload("second.bin", 2)).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body["code"], "post_assets_too_large");
+}
