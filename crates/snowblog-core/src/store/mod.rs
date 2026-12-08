@@ -73,6 +73,16 @@ impl Store {
         &self.pool
     }
 
+    /// Every mutator reads before it writes. A deferred transaction that
+    /// upgrades after another connection has committed fails at once with
+    /// SQLITE_BUSY_SNAPSHOT, which `busy_timeout` cannot wait out; taking the
+    /// write lock up front makes overlapping writers queue instead.
+    pub(crate) async fn begin_write(
+        &self,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StoreError> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
     pub async fn content_counts(&self) -> Result<ContentCounts, StoreError> {
         let row = sqlx::query(
             "SELECT

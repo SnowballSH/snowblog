@@ -18,7 +18,7 @@ impl Store {
         let result = async {
             let warnings = serde_json::to_string(&artifact.warnings)
                 .map_err(|e| StoreError::Constraint(e.to_string()))?;
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let current = sqlx::query("SELECT revision FROM posts WHERE id = ?")
                 .bind(id.to_string())
                 .fetch_optional(&mut *tx)

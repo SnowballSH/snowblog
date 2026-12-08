@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 use snowblog_core::service::ServiceError;
 use snowblog_core::store::StoreError;
 
+const INTERNAL_DETAIL: &str = "the request could not be completed";
+
 #[derive(Debug)]
 pub struct Problem {
     pub status: StatusCode,
@@ -94,8 +96,21 @@ impl From<StoreError> for Problem {
                 "not_published",
                 "the post has no published copy to restore",
             ),
-            StoreError::Constraint(detail) => Self::internal(detail),
-            StoreError::Db(error) => Self::internal(error.to_string()),
+            StoreError::AssetBudgetExceeded { total, limit } => Self::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "post_assets_too_large",
+                format!(
+                    "the post's assets would total {total} bytes, exceeding the {limit} byte budget"
+                ),
+            ),
+            StoreError::Constraint(detail) => {
+                tracing::error!(%detail, "stored data violates a store constraint");
+                Self::internal(INTERNAL_DETAIL)
+            }
+            StoreError::Db(error) => {
+                tracing::error!(%error, "database operation failed");
+                Self::internal(INTERNAL_DETAIL)
+            }
         }
     }
 }
@@ -150,5 +165,37 @@ fn code_for_status(status: StatusCode) -> &'static str {
         StatusCode::UNSUPPORTED_MEDIA_TYPE => "unsupported_media_type",
         StatusCode::UNPROCESSABLE_ENTITY => "invalid_body",
         _ => "error",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_store_failures_keep_their_text_out_of_the_response() {
+        let failures = [
+            StoreError::Constraint("invalid timestamp in table post_translations".into()),
+            StoreError::Db(sqlx::Error::Protocol(
+                "near \"SELEC\": syntax error in secret_table".into(),
+            )),
+        ];
+        for failure in failures {
+            let problem = Problem::from(failure);
+            assert_eq!(problem.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(problem.code, "internal");
+            assert_eq!(problem.detail, INTERNAL_DETAIL);
+        }
+    }
+
+    #[test]
+    fn an_exceeded_asset_budget_is_a_client_error_that_names_both_sizes() {
+        let problem = Problem::from(StoreError::AssetBudgetExceeded {
+            total: 40,
+            limit: 32,
+        });
+        assert_eq!(problem.status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(problem.code, "post_assets_too_large");
+        assert!(problem.detail.contains("40") && problem.detail.contains("32"));
     }
 }

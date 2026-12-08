@@ -24,13 +24,21 @@ fn package_root() -> PathBuf {
 }
 
 async fn service() -> BlogService {
+    service_with(RenderLimits::default()).await
+}
+
+async fn service_with(limits: RenderLimits) -> BlogService {
     let store = Store::in_memory().await.unwrap();
-    let renderer = Arc::new(Renderer::new(
-        package_root(),
-        Vec::new(),
-        RenderLimits::default(),
-    ));
+    let renderer = Arc::new(Renderer::new(package_root(), Vec::new(), limits));
     BlogService::new(store, renderer, Some("/api/v1/posts/{slug}/assets/".into()))
+}
+
+fn blob(path: &str, bytes: usize) -> AssetInput {
+    AssetInput {
+        path: path.into(),
+        content: vec![7; bytes],
+        content_type: "application/octet-stream".into(),
+    }
 }
 
 async fn draft(service: &BlogService, name: &str) -> Slug {
@@ -727,4 +735,62 @@ fn labels(values: &[(&str, &str)]) -> Labels {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
+}
+
+#[tokio::test]
+async fn an_upload_past_the_post_asset_budget_is_refused_and_changes_nothing() {
+    let service = service_with(RenderLimits {
+        max_post_asset_bytes: 100,
+        ..RenderLimits::default()
+    })
+    .await;
+    let s = draft(&service, "budgeted").await;
+    service
+        .save_asset(&s, Revision(1), blob("a.bin", 60))
+        .await
+        .unwrap();
+
+    let refused = service
+        .save_asset(&s, Revision(2), blob("b.bin", 41))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        ServiceError::Store(StoreError::AssetBudgetExceeded {
+            total: 101,
+            limit: 100
+        })
+    ));
+    let record = service.store().get_post(&s).await.unwrap().unwrap();
+    assert_eq!(record.post.revision, Revision(2));
+    assert_eq!(record.asset_manifest.len(), 1);
+
+    service
+        .save_asset(&s, Revision(2), blob("b.bin", 40))
+        .await
+        .unwrap();
+    service
+        .save_asset(&s, Revision(3), blob("a.bin", 55))
+        .await
+        .expect("replacing an asset counts its new size, not both");
+}
+
+#[tokio::test]
+async fn a_post_already_over_the_budget_still_renders() {
+    let service = service_with(RenderLimits {
+        max_post_asset_bytes: 10,
+        ..RenderLimits::default()
+    })
+    .await;
+    let s = draft(&service, "grandfathered").await;
+    service
+        .store()
+        .upsert_asset(&s, Revision(1), blob("old.bin", 500))
+        .await
+        .unwrap();
+    let outcome = service
+        .save_translation(&s, Revision(2), translation("en", "= Still renders"))
+        .await
+        .unwrap();
+    assert!(matches!(outcome.renders[0].render, RenderStatus::Ok { .. }));
 }

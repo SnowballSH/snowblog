@@ -118,9 +118,22 @@ translation of the working copy; a blocked publish leaves the published copy
 as it was.
 
 The timeout aborts waiting on the compile, not the compile thread itself;
-an abandoned thread finishes in the background and its result is discarded
-(a known v1 bound: wall-clock per request is limited, compile CPU is not —
-acceptable while authorship is admin-only).
+an abandoned thread finishes in the background and its result is discarded.
+
+Compiles are bounded in number. A render takes one of
+`max_concurrent_renders` slots (default 2) before the post's asset blobs are
+read, and the slot travels into the compile thread, so it is released when
+the compile ends rather than when its caller stops waiting. A timed-out or
+aborted render therefore still counts against the bound until its thread
+finishes, and renders that are waiting hold no blobs. A render that cannot
+get a slot within the render timeout fails with a diagnostic, as any other
+failed compile does. Asset blobs reach the compiler without being copied.
+
+A post's working-copy assets may total at most `max_post_asset_bytes`
+(default 32 MiB), checked inside the upload's transaction; an upload that
+would exceed it answers 413 `post_assets_too_large`. The check is at upload
+and not at render, so a post that is already over a lowered budget keeps
+rendering and only refuses to grow.
 
 Adversarial-review hardening (2026-08-07): `input_hash` covers the resolved
 asset URL prefix in addition to source and asset manifest, so slug renames
@@ -195,6 +208,14 @@ the server.
 7. A published copy exists if and only if `status = 'published'`, and it is
    written only inside the transaction that sets that status (or by
    `rerender` replacing a render of an unchanged copy).
+8. Every mutator runs in a transaction opened with `BEGIN IMMEDIATE`. Each
+   one reads the post's revision before it writes, and a deferred
+   transaction that upgrades after another connection has committed fails at
+   once with `SQLITE_BUSY_SNAPSHOT`, which `busy_timeout` cannot wait out.
+   Taking the write lock first makes overlapping writers queue.
+9. Internal failures (`StoreError::Db`, `StoreError::Constraint`) are logged
+   and answered with a fixed detail; database error text never reaches a
+   response body.
 
 ## Migration record (2026-08-07)
 

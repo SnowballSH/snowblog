@@ -920,3 +920,40 @@ async fn rerender_reuses_the_draft_render_when_both_copies_share_their_input() {
         after.render(&lang("en")).unwrap().html
     );
 }
+
+#[tokio::test]
+async fn switching_the_draft_default_to_an_unrendered_translation_leaves_public_reads_whole() {
+    let service = service().await;
+    let published = publish_through_service(&service, "default_switch").await;
+    let s = published.post.slug.clone();
+    let broken = service
+        .save_translation(
+            &s,
+            published.post.revision,
+            translation("fr", "Cassé", "#unknown-function()"),
+        )
+        .await
+        .unwrap();
+    assert!(broken.record.render(&lang("fr")).is_none());
+    service
+        .store()
+        .update_post_meta(
+            &s,
+            broken.record.post.revision,
+            PostPatch {
+                default_language: Some(lang("fr")),
+                ..PostPatch::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let live = service.store().get_published(&s).await.unwrap().unwrap();
+    assert_eq!(live.copy.default_language, lang("en"));
+    assert!(live.copy.render(&live.copy.default_language).is_some());
+    let record = service.store().get_post(&s).await.unwrap().unwrap();
+    assert!(matches!(
+        service.publish(&s, record.post.revision).await,
+        Err(ServiceError::PublishBlocked(_))
+    ));
+}
