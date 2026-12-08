@@ -3,7 +3,8 @@ use metrics::set_default_local_recorder;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use snowblog_core::domain::{Diagnostic, Language, PostStatus, Revision, Slug};
 use snowblog_core::store::{
-    AssetInput, NewPost, PostFilter, PostPatch, RenderArtifact, Store, StoreError, TranslationInput,
+    AssetInput, NewPost, PostFilter, PostPatch, PublishedFilter, RenderArtifact, Store, StoreError,
+    TranslationInput,
 };
 
 fn slug(s: &str) -> Slug {
@@ -95,7 +96,7 @@ async fn every_public_store_boundary_records_exactly_once() {
         .await
         .unwrap();
     store
-        .set_status(&post_slug, Revision(3), PostStatus::Draft, None)
+        .set_status(&post_slug, Revision(3), PostStatus::Published, None)
         .await
         .unwrap();
     store
@@ -131,7 +132,29 @@ async fn every_public_store_boundary_records_exactly_once() {
         .delete_translation(&post_slug, Revision(6), &lang("zh"))
         .await
         .unwrap();
-    store.delete_post(&post_slug, Revision(7)).await.unwrap();
+    store.get_published(&post_slug).await.unwrap().unwrap();
+    store
+        .list_published(PublishedFilter::default())
+        .await
+        .unwrap();
+    store
+        .get_published_asset(&post_slug, "private/observed.png")
+        .await
+        .unwrap();
+    store.get_published_assets(&post_slug).await.unwrap();
+    assert!(
+        store
+            .replace_published_render(
+                &created.post.id,
+                &lang("zh"),
+                Revision(4),
+                artifact("<p>observed published</p>"),
+            )
+            .await
+            .unwrap()
+    );
+    store.discard_draft(&post_slug, Revision(7)).await.unwrap();
+    store.delete_post(&post_slug, Revision(8)).await.unwrap();
 
     let exposition = handle.render();
     for operation in [
@@ -148,6 +171,12 @@ async fn every_public_store_boundary_records_exactly_once() {
         "get_asset",
         "get_assets",
         "replace_render",
+        "get_published",
+        "list_published",
+        "get_published_asset",
+        "get_published_assets",
+        "replace_published_render",
+        "discard_draft",
     ] {
         assert_eq!(
             metric_sample(

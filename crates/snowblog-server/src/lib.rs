@@ -108,6 +108,7 @@ fn admin_router(
         )
         .route("/posts/{slug}/preview", post(admin::preview))
         .route("/posts/{slug}/publish", post(admin::publish))
+        .route("/posts/{slug}/discard", post(admin::discard_draft))
         .route("/posts/{slug}/unpublish", post(admin::unpublish))
         .route("/posts/{slug}/archive", post(admin::archive))
         .route("/rerender", post(admin::rerender))

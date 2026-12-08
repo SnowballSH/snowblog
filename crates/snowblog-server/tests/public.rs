@@ -251,8 +251,25 @@ async fn detail_etag_round_trip() {
         .header(header::IF_NONE_MATCH, &etag)
         .body(Body::empty())
         .unwrap();
+    let unpublished = send_raw(&app, request).await;
+    assert_eq!(
+        unpublished.status(),
+        StatusCode::NOT_MODIFIED,
+        "a draft save must not invalidate the published representation"
+    );
+
+    service.publish(&slug("alpha"), Revision(6)).await.unwrap();
+    let request = Request::builder()
+        .uri("/api/v1/posts/alpha")
+        .header(header::IF_NONE_MATCH, &etag)
+        .body(Body::empty())
+        .unwrap();
     let fresh = send_raw(&app, request).await;
-    assert_eq!(fresh.status(), StatusCode::OK, "etag must change on edit");
+    assert_eq!(
+        fresh.status(),
+        StatusCode::OK,
+        "etag must change on publish"
+    );
     assert_ne!(fresh.headers()[header::ETAG].to_str().unwrap(), etag);
 }
 
@@ -376,13 +393,14 @@ async fn etag_changes_when_renderer_version_changes() {
         .await
         .unwrap()
         .unwrap();
-    let render = record.render(&lang("en")).unwrap();
+    let copy = record.published.as_ref().unwrap();
+    let render = copy.render(&lang("en")).unwrap();
     let stored = service
         .store()
-        .replace_render(
+        .replace_published_render(
             &record.post.id,
             &lang("en"),
-            record.post.revision,
+            copy.revision,
             snowblog_core::store::RenderArtifact {
                 html: render.html.clone(),
                 renderer_version: "9.9.9".into(),

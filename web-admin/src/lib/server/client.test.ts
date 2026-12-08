@@ -60,6 +60,16 @@ describe('AdminApi', () => {
 		expect(init.headers.get('authorization')).toBe('Bearer tok');
 		expect(init.headers.get('if-match')).toBe('"3"');
 	});
+	it('discards the draft with the revision precondition', async () => {
+		const fetchFn = vi.fn().mockResolvedValue(jsonResponse(200, { slug: 's', revision: 5 }));
+		const api = new AdminApi(config, fetchFn);
+		const post = await api.discardDraft('s', 4);
+		const [url, init] = fetchFn.mock.calls[0];
+		expect(url).toBe('http://api.test/api/v1/admin/posts/s/discard');
+		expect(init.method).toBe('POST');
+		expect(init.headers.get('if-match')).toBe('"4"');
+		expect(post.revision).toBe(5);
+	});
 	it('maps 412 to a conflict ApiError', async () => {
 		const fetchFn = vi
 			.fn()

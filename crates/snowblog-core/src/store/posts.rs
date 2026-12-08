@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use std::time::Instant;
 
+use super::published::{drop_published_copy, promote_draft};
 use super::{
     NewPost, PostFilter, PostPatch, PostRecord, Store, StoreError, bump_revision,
     is_unique_violation, lock_post, now_string,
@@ -109,6 +110,9 @@ impl Store {
         result
     }
 
+    /// Changes the lifecycle status and keeps the published copy in step:
+    /// `Published` promotes the working copy at the new revision, any other
+    /// status removes the published copy.
     pub async fn set_status(
         &self,
         slug: &Slug,
@@ -135,6 +139,11 @@ impl Store {
                 .await?;
             }
             bump_revision(&mut tx, &locked.id).await?;
+            if status == PostStatus::Published {
+                promote_draft(&mut tx, &locked.id).await?;
+            } else {
+                drop_published_copy(&mut tx, &locked.id).await?;
+            }
             tx.commit().await?;
             self.fetch_record_by_id(&locked.id).await
         }

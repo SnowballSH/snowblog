@@ -67,6 +67,9 @@ function post(overrides: Partial<AdminPost> = {}): AdminPost {
 		renders: [],
 		assets: [],
 		freshness: [],
+		published: null,
+		has_unpublished_changes: false,
+		unpublished_changes: null,
 		...overrides
 	};
 }
@@ -154,8 +157,19 @@ describe('actions.save', () => {
 			ok: true,
 			auditId: 'audit-1',
 			message: expect.any(String),
-			revision: 4
+			revision: 4,
+			hasUnpublishedChanges: false
 		});
+	});
+
+	it('reports that a save to a published post is not yet public', async () => {
+		putTranslation.mockResolvedValue(post({ revision: 4, has_unpublished_changes: true }));
+
+		const result = (await actions.save(
+			event({ revision: '3', title: 'Title', description: 'Desc', source: '= hi' })
+		)) as Outcome & { hasUnpublishedChanges: boolean };
+
+		expect(result.hasUnpublishedChanges).toBe(true);
 	});
 
 	it('rejects a non-numeric revision with fail(400) without calling the API', async () => {

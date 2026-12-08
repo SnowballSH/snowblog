@@ -16,6 +16,8 @@ pub enum StoreError {
     NotFound,
     #[error("the default language must keep a translation")]
     DefaultLanguageViolation,
+    #[error("the post has no published copy")]
+    NotPublished,
     #[error("constraint violation: {0}")]
     Constraint(String),
     #[error("database error: {0}")]

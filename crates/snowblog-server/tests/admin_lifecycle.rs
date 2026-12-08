@@ -163,7 +163,7 @@ async fn publish_requires_if_match() {
 }
 
 #[tokio::test]
-async fn rerender_stale_updates_published_html() {
+async fn rerender_repairs_the_draft_render_without_publishing_it() {
     let app = app_with_admin().await;
     create_with_translation(&app, "rerenderable", "= Original").await;
     let publish = with_if_match(
@@ -200,12 +200,28 @@ async fn rerender_stale_updates_published_html() {
     assert_eq!(status, StatusCode::OK);
     let reports = body["reports"].as_array().unwrap();
     assert!(
-        reports
-            .iter()
-            .any(|r| r["slug"] == "rerenderable" && r["outcome"] == "rerendered"),
+        reports.iter().any(|r| r["slug"] == "rerenderable"
+            && r["copy"] == "draft"
+            && r["outcome"] == "rerendered"),
+        "{body}"
+    );
+    assert!(
+        reports.iter().any(|r| r["slug"] == "rerenderable"
+            && r["copy"] == "published"
+            && r["outcome"] == "skipped_fresh"),
         "{body}"
     );
 
+    let (_, admin_view) = send(
+        &app,
+        admin_json("GET", "/api/v1/admin/posts/rerenderable", json!(null)),
+    )
+    .await;
+    assert_eq!(admin_view["freshness"][0]["freshness"], "fresh");
+    assert_eq!(admin_view["has_unpublished_changes"], true);
+
     let (_, body) = send(&app, get("/api/v1/posts/rerenderable")).await;
-    assert!(body["html"].as_str().unwrap().contains("Rewritten"));
+    let html = body["html"].as_str().unwrap();
+    assert!(html.contains("Original"), "{html}");
+    assert!(!html.contains("Rewritten"), "{html}");
 }

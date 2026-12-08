@@ -1,5 +1,104 @@
 # Architecture
 
+## Working copy and published copy
+
+Every post has a **working copy** — what the admin API reads and writes — and,
+while its status is `published`, a **published copy** — the only thing public
+reads serve. Saving edits the working copy; `publish` promotes the working
+copy to the published copy; nothing else an author does changes a public
+response.
+
+| | Working copy | Published copy |
+| --- | --- | --- |
+| Post fields | `posts.default_language`, `posts.published_at` | `published_posts` |
+| Tags | `post_tags` | `published_tags` |
+| Translations (title, description, source) | `post_translations` | `published_translations` |
+| Rendered HTML | `renders` | `published_renders` |
+| Assets | `assets` | `published_assets` |
+
+The `published_*` tables mirror the working tables column for column, so
+promotion, discard and the migration are plain `INSERT … SELECT` statements
+and both copies load through the same code into the same types
+(`PostRecord` carries the working copy and an optional `PublishedCopy`).
+
+- **Publish** (`set_status(Published)`) runs in one transaction: it applies
+  the publish gate's precondition (the revision the gate checked), bumps the
+  revision, and replaces the published copy with the working copy. The copy
+  records that revision as `published_posts.revision`.
+- **Unpublish / archive** remove the published copy and leave the working
+  copy untouched. A published copy exists exactly when `status = 'published'`.
+- **Discard** (`POST /admin/posts/{slug}/discard`) overwrites the working
+  copy — fields, tags, translations, renders and assets — with the published
+  copy. It is refused with `409 not_published` when there is nothing to
+  restore.
+- **Unpublished changes** are derived, not stored: the admin API compares the
+  two copies (`default_language`, tags, `published_at`; each translation's
+  title, description and source; the asset manifest) and reports
+  `has_unpublished_changes` plus which parts differ. Editing something back
+  to its published value therefore clears the flag.
+
+What stays shared between the copies is the post's identity: `id`, `slug`,
+`status` and `created_at`. A slug rename moves the public URL immediately,
+exactly as before, because the slug is how both copies are addressed; the
+asset URLs baked into published HTML then go stale and `rerender` repairs
+them (see below).
+
+### Assets
+
+Assets are versioned by **copying**. `published_assets` holds a full copy of
+every asset byte as of the last publish, keyed by `(post_id, path)`; public
+asset URLs read only that table. Uploading, replacing or deleting an asset
+changes `assets` alone, so a draft can swap an image under the same path
+without the published page changing, and an asset deleted from the draft
+keeps being served until the deletion is published. Preview and the
+working-copy renders compile against `assets`; re-rendering the published
+copy compiles against `published_assets`.
+
+Copying was chosen over content-addressed blobs shared by both copies
+because it needs no garbage collection and leaves the existing `assets`
+table untouched, which keeps the migration additive. The cost is that a
+published post stores its assets twice; assets are bounded by
+`max_asset_bytes` and posts carry a handful of them.
+
+### ETags
+
+The post ETag is `"{published revision}-{language}-{input hash}-{renderer
+version}"`, all four taken from the published copy. The working copy's
+revision moves on every save and is deliberately not part of it, so saves
+never invalidate public caches; a publish always does. Asset ETags are the
+published asset's content hash.
+
+### Rerender
+
+`rerender` repairs both copies independently: the working copy from its own
+source and assets, the published copy from its own. It is the one path
+besides publish that rewrites published HTML, and it never changes what the
+HTML is rendered *from* — it exists so a renderer upgrade or slug rename
+reaches public pages without publishing whatever the working copy holds.
+When both copies would compile identical input, the published copy reuses
+the working copy's fresh render instead of compiling twice. A published
+render is replaced only if the published copy is still the one the compile
+started from (`published_posts.revision`).
+
+### Migration `0002_published_copy`
+
+Creates the five `published_*` tables and copies every `published` post's
+current rows into them, with `published_posts.revision = posts.revision`.
+The existing tables are neither altered nor rewritten, so each published
+post keeps serving the same bytes under the same ETag, including the edge
+cases the old schema allowed (a published translation with no render stays
+listed and unrenderable; a published post with no `published_at` stays
+undated). `crates/snowblog-core/tests/migration.rs` and
+`crates/snowblog-server/tests/migration.rs` start from a database created by
+`0001_schema.sql` alone and check the store contents and the public
+responses.
+
+A binary older than this migration refuses to open a migrated database
+(sqlx rejects an applied migration it does not know). Rolling back the
+service therefore means restoring the pre-upgrade database backup, or
+dropping the `published_*` tables and the version-2 row of
+`_sqlx_migrations`; the working tables are intact either way.
+
 ## Rendering pipeline
 
 Typst compilation is embedded as a library (pinned `typst =0.15.1` with
@@ -15,7 +114,8 @@ read path and never by auto-unpublishing.
 
 A failed compile keeps the previous artifact: `renders` rows are replaced
 only on success. Publishing requires a fresh, successful render for every
-translation.
+translation of the working copy; a blocked publish leaves the published copy
+as it was.
 
 The timeout aborts waiting on the compile, not the compile thread itself;
 an abandoned thread finishes in the background and its result is discarded
@@ -77,12 +177,24 @@ the server.
 ## Invariants
 
 1. `default_language` always exists as a translation.
-2. Publish requires fresh successful renders for all translations; published
-   posts may serve stale artifacts transiently after renderer upgrades.
-3. One `revision` per post aggregate, bumped by every mutation, checked via
-   `If-Match` on all mutating admin endpoints (412 mismatch / 428 missing).
+2. Publish requires fresh successful renders for all translations of the
+   working copy; published posts may serve stale artifacts transiently after
+   renderer upgrades.
+3. One `revision` per post aggregate, bumped by every mutation (saves,
+   publish, unpublish, archive, discard), checked via `If-Match` on all
+   mutating admin endpoints (412 mismatch / 428 missing).
 4. Failed renders never overwrite artifacts.
-5. Hard delete only; no history tables.
+5. Hard delete only; no history tables. The published copy is the single
+   retained version, not a history: publishing replaces it and unpublishing
+   deletes it.
+6. Public reads are served from the published copy only. No save — of a
+   translation, post metadata or an asset — changes a public response body,
+   status or ETag; only publish, unpublish, archive and delete do, plus
+   `rerender` recompiling unchanged published input and a slug rename moving
+   the URL.
+7. A published copy exists if and only if `status = 'published'`, and it is
+   written only inside the transaction that sets that status (or by
+   `rerender` replacing a render of an unchanged copy).
 
 ## Migration record (2026-08-07)
 
@@ -101,7 +213,11 @@ detail, asset serving, admin 404 without a token file.
 
 Versioned REST JSON under `/api/v1`; errors are RFC 9457
 `application/problem+json` with a stable `code`. Public surface: `health`,
-list published posts, post detail per language (with ETag/304), post assets.
+list published posts, post detail per language (with ETag/304), post assets —
+all read from the published copy.
 Admin surface under `/api/v1/admin`, gated by a bearer token loaded from a
 file; without a configured token file the admin router is not mounted.
+Each admin post carries its working copy, a `published` summary (or `null`),
+`has_unpublished_changes` and `unpublished_changes`; `preview` compiles a
+supplied source against the working copy's assets without persisting.
 See the server crate's route modules for the full contract.
