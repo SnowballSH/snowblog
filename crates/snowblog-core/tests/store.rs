@@ -138,7 +138,15 @@ async fn every_public_store_boundary_records_exactly_once() {
         .await
         .unwrap();
     store
+        .list_published_summaries(PublishedFilter::default())
+        .await
+        .unwrap();
+    store
         .get_published_asset(&post_slug, "private/observed.png")
+        .await
+        .unwrap();
+    store
+        .get_published_asset_ref(&post_slug, "private/observed.png")
         .await
         .unwrap();
     store.get_published_assets(&post_slug).await.unwrap();
@@ -173,7 +181,9 @@ async fn every_public_store_boundary_records_exactly_once() {
         "replace_render",
         "get_published",
         "list_published",
+        "list_published_summaries",
         "get_published_asset",
+        "get_published_asset_ref",
         "get_published_assets",
         "replace_published_render",
         "discard_draft",
