@@ -176,6 +176,59 @@ pub struct PublishedPost {
     pub copy: PublishedCopy,
 }
 
+/// A published post as listings show it: metadata and translation titles,
+/// without sources, renders or assets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishedSummary {
+    pub id: PostId,
+    pub slug: Slug,
+    pub default_language: Language,
+    pub tags: Vec<String>,
+    pub published_at: Option<Timestamp>,
+    pub translations: Vec<TranslationSummary>,
+}
+
+impl PublishedSummary {
+    pub fn translation(&self, language: &Language) -> Option<&TranslationSummary> {
+        self.translations.iter().find(|t| &t.language == language)
+    }
+}
+
+impl From<&PublishedPost> for PublishedSummary {
+    fn from(post: &PublishedPost) -> Self {
+        Self {
+            id: post.id,
+            slug: post.slug.clone(),
+            default_language: post.copy.default_language.clone(),
+            tags: post.copy.tags.clone(),
+            published_at: post.copy.published_at,
+            translations: post
+                .copy
+                .translations
+                .iter()
+                .map(TranslationSummary::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranslationSummary {
+    pub language: Language,
+    pub title: String,
+    pub description: String,
+}
+
+impl From<&Translation> for TranslationSummary {
+    fn from(translation: &Translation) -> Self {
+        Self {
+            language: translation.language.clone(),
+            title: translation.title.clone(),
+            description: translation.description.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DraftChanges {
     pub metadata: bool,

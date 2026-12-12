@@ -1,11 +1,13 @@
+use std::collections::HashMap;
 use std::time::Instant;
 
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
 use super::{
-    Asset, PostRecord, PublishedFilter, PublishedPost, RenderArtifact, Store, StoreError,
-    bump_revision, lock_post, parse_timestamp,
+    Asset, AssetRef, PostRecord, PublishedFilter, PublishedPost, PublishedSummary, RenderArtifact,
+    Store, StoreError, TranslationSummary, bump_revision, lock_post, parse_language,
+    parse_timestamp,
 };
 use crate::domain::{Language, PostId, Revision, Slug};
 use crate::telemetry::{StoreOperation, record_store};
@@ -144,6 +146,100 @@ impl Store {
         result
     }
 
+    /// Lists published posts without their sources, renders or assets, in
+    /// the same order and under the same filter as `list_published`.
+    pub async fn list_published_summaries(
+        &self,
+        filter: PublishedFilter,
+    ) -> Result<Vec<PublishedSummary>, StoreError> {
+        let started = Instant::now();
+        let result = async {
+            // One read transaction, so the three queries see the same snapshot.
+            let mut tx = self.pool().begin().await?;
+            let rows = sqlx::query(
+                "SELECT p.id, p.slug, pp.default_language, pp.published_at FROM posts p
+                 JOIN published_posts pp ON pp.post_id = p.id
+                 WHERE ?1 IS NULL OR EXISTS (
+                     SELECT 1 FROM published_tags t WHERE t.post_id = p.id AND t.tag = ?1
+                 )
+                 ORDER BY pp.published_at IS NULL, pp.published_at DESC, p.created_at DESC
+                 LIMIT ?2 OFFSET ?3",
+            )
+            .bind(filter.tag.as_deref())
+            .bind(filter.limit)
+            .bind(filter.offset)
+            .fetch_all(&mut *tx)
+            .await?;
+            let ids = serde_json::to_string(
+                &rows
+                    .iter()
+                    .map(|row| row.get::<String, _>("id"))
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(|e| StoreError::Constraint(e.to_string()))?;
+
+            let mut tags: HashMap<String, Vec<String>> = HashMap::new();
+            for row in sqlx::query(
+                "SELECT post_id, tag FROM published_tags
+                 WHERE post_id IN (SELECT value FROM json_each(?))
+                 ORDER BY post_id, tag",
+            )
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await?
+            {
+                tags.entry(row.get("post_id"))
+                    .or_default()
+                    .push(row.get("tag"));
+            }
+
+            let mut translations: HashMap<String, Vec<TranslationSummary>> = HashMap::new();
+            for row in sqlx::query(
+                "SELECT post_id, language, title, description FROM published_translations
+                 WHERE post_id IN (SELECT value FROM json_each(?))
+                 ORDER BY post_id, language",
+            )
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await?
+            {
+                translations
+                    .entry(row.get("post_id"))
+                    .or_default()
+                    .push(TranslationSummary {
+                        language: parse_language(row.get("language"))?,
+                        title: row.get("title"),
+                        description: row.get("description"),
+                    });
+            }
+            tx.commit().await?;
+
+            rows.iter()
+                .map(|row| {
+                    let id: String = row.get("id");
+                    let published_at: Option<String> = row.get("published_at");
+                    Ok(PublishedSummary {
+                        id: PostId::parse(&id)
+                            .map_err(|e| StoreError::Constraint(e.to_string()))?,
+                        slug: Slug::parse(row.get::<String, _>("slug").as_str())
+                            .map_err(|e| StoreError::Constraint(e.to_string()))?,
+                        default_language: parse_language(row.get("default_language"))?,
+                        tags: tags.remove(&id).unwrap_or_default(),
+                        published_at: published_at.map(parse_timestamp).transpose()?,
+                        translations: translations.remove(&id).unwrap_or_default(),
+                    })
+                })
+                .collect()
+        }
+        .await;
+        record_store(
+            StoreOperation::ListPublishedSummaries,
+            &result,
+            started.elapsed(),
+        );
+        result
+    }
+
     async fn load_published_post(
         &self,
         row: &SqliteRow,
@@ -183,6 +279,38 @@ impl Store {
         .await;
         record_store(
             StoreOperation::GetPublishedAsset,
+            &result,
+            started.elapsed(),
+        );
+        result
+    }
+
+    /// The published asset's type and content hash, without its content.
+    pub async fn get_published_asset_ref(
+        &self,
+        slug: &Slug,
+        path: &str,
+    ) -> Result<Option<AssetRef>, StoreError> {
+        let started = Instant::now();
+        let result = async {
+            Ok(sqlx::query(
+                "SELECT a.path, a.content_type, a.content_hash
+                 FROM published_assets a JOIN posts p ON p.id = a.post_id
+                 WHERE p.slug = ? AND a.path = ?",
+            )
+            .bind(slug.as_str())
+            .bind(path)
+            .fetch_optional(self.pool())
+            .await?
+            .map(|row| AssetRef {
+                path: row.get("path"),
+                content_type: row.get("content_type"),
+                content_hash: row.get("content_hash"),
+            }))
+        }
+        .await;
+        record_store(
+            StoreOperation::GetPublishedAssetRef,
             &result,
             started.elapsed(),
         );

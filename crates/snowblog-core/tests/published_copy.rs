@@ -9,7 +9,7 @@ use snowblog_core::service::{
 };
 use snowblog_core::store::{
     AssetInput, DraftChanges, NewPost, PostPatch, PostRecord, PublishedFilter, PublishedPost,
-    RenderArtifact, Store, StoreError, TranslationInput,
+    PublishedSummary, RenderArtifact, Store, StoreError, TranslationInput,
 };
 
 fn slug(s: &str) -> Slug {
@@ -485,6 +485,107 @@ async fn published_listing_orders_and_filters_by_published_metadata() {
         .await
         .unwrap();
     assert_eq!(slugs(second_page), ["older"]);
+
+    for filter in [
+        PublishedFilter::default(),
+        PublishedFilter {
+            tag: Some("typst".into()),
+            ..Default::default()
+        },
+        PublishedFilter {
+            tag: None,
+            limit: 1,
+            offset: 1,
+        },
+    ] {
+        let whole: Vec<PublishedSummary> = store
+            .list_published(filter.clone())
+            .await
+            .unwrap()
+            .iter()
+            .map(PublishedSummary::from)
+            .collect();
+        assert_eq!(store.list_published_summaries(filter).await.unwrap(), whole);
+    }
+}
+
+#[tokio::test]
+async fn summaries_and_asset_refs_describe_the_published_copy_not_the_draft() {
+    let store = Store::in_memory().await.unwrap();
+    published_post(&store, "summarised").await;
+    let s = slug("summarised");
+    store
+        .upsert_translation(&s, Revision(5), translation("en", "Edited", "= Edited"))
+        .await
+        .unwrap();
+    store
+        .upsert_asset(&s, Revision(6), asset("pic.png", b"draft pixels"))
+        .await
+        .unwrap();
+
+    let summaries = store
+        .list_published_summaries(PublishedFilter::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        summaries,
+        [PublishedSummary::from(
+            &published(&store, "summarised").await
+        )]
+    );
+    let titles: Vec<(&str, &str)> = summaries[0]
+        .translations
+        .iter()
+        .map(|t| (t.language.as_str(), t.title.as_str()))
+        .collect();
+    assert_eq!(titles, [("en", "Live"), ("zh", "线上")]);
+    assert_eq!(summaries[0].tags, ["math", "typst"]);
+
+    let live = store
+        .get_published_asset(&s, "pic.png")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.content, b"live pixels");
+    let asset_ref = store
+        .get_published_asset_ref(&s, "pic.png")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            asset_ref.path,
+            asset_ref.content_type,
+            asset_ref.content_hash
+        ),
+        (live.path, live.content_type, live.content_hash)
+    );
+    assert!(
+        store
+            .get_published_asset_ref(&s, "missing.png")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    store
+        .set_status(&s, Revision(7), PostStatus::Draft, None)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .get_published_asset_ref(&s, "pic.png")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .list_published_summaries(PublishedFilter::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

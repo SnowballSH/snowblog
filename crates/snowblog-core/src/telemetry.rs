@@ -20,14 +20,16 @@ pub enum StoreOperation {
     ReplaceRender,
     GetPublished,
     ListPublished,
+    ListPublishedSummaries,
     GetPublishedAsset,
+    GetPublishedAssetRef,
     GetPublishedAssets,
     ReplacePublishedRender,
     DiscardDraft,
 }
 
 impl StoreOperation {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::GetPost,
         Self::ListPosts,
         Self::CreatePost,
@@ -43,7 +45,9 @@ impl StoreOperation {
         Self::ReplaceRender,
         Self::GetPublished,
         Self::ListPublished,
+        Self::ListPublishedSummaries,
         Self::GetPublishedAsset,
+        Self::GetPublishedAssetRef,
         Self::GetPublishedAssets,
         Self::ReplacePublishedRender,
         Self::DiscardDraft,
@@ -66,7 +70,9 @@ impl StoreOperation {
             Self::ReplaceRender => "replace_render",
             Self::GetPublished => "get_published",
             Self::ListPublished => "list_published",
+            Self::ListPublishedSummaries => "list_published_summaries",
             Self::GetPublishedAsset => "get_published_asset",
+            Self::GetPublishedAssetRef => "get_published_asset_ref",
             Self::GetPublishedAssets => "get_published_assets",
             Self::ReplacePublishedRender => "replace_published_render",
             Self::DiscardDraft => "discard_draft",

@@ -63,8 +63,9 @@ routes use the literal `unmatched`. Store operations are limited to
 `get_post`, `list_posts`, `create_post`, `update_post_meta`, `set_status`,
 `delete_post`, `save_translation`, `delete_translation`, `save_asset`,
 `delete_asset`, `get_asset`, `get_assets`, `replace_render`, `get_published`,
-`list_published`, `get_published_asset`, `get_published_assets`,
-`replace_published_render`, and `discard_draft`. Render
+`list_published`, `list_published_summaries`, `get_published_asset`,
+`get_published_asset_ref`, `get_published_assets`, `replace_published_render`,
+and `discard_draft`. Render
 operations are `preview`, `persisted`, or `rerender`; attempt outcomes are
 `success`, `failure`, or `discarded`. Labels never contain request targets,
 content values, identifiers, credentials, database statements, or error and

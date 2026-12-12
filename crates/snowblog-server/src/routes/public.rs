@@ -7,7 +7,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use snowblog_core::domain::{Language, Slug};
-use snowblog_core::store::{PublishedFilter, PublishedPost, StoredRender, Translation};
+use snowblog_core::store::{
+    PublishedFilter, PublishedPost, PublishedSummary, StoredRender, TranslationSummary,
+};
 
 use crate::etag::{asset_etag, if_none_match_hits, post_etag};
 use crate::problem::Problem;
@@ -64,7 +66,7 @@ pub async fn list_posts(
     let published = state
         .service
         .store()
-        .list_published(PublishedFilter {
+        .list_published_summaries(PublishedFilter {
             tag: query.tag,
             limit: query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
             offset: query.offset.unwrap_or(0),
@@ -123,7 +125,10 @@ pub async fn get_post(
     }
 
     let detail = PostDetail {
-        summary: summary(&post, translation),
+        summary: summary(
+            &PublishedSummary::from(&post),
+            &TranslationSummary::from(translation),
+        ),
         language: translation.language.to_string(),
         html: render.html.clone(),
         rendered_with: rendered_with(render),
@@ -141,18 +146,25 @@ pub async fn get_asset(
     headers: HeaderMap,
 ) -> Result<Response, Problem> {
     let slug = Slug::parse(&slug).map_err(|_| Problem::not_found())?;
-    let asset = state
-        .service
-        .store()
+    let store = state.service.store();
+    if headers.contains_key(header::IF_NONE_MATCH) {
+        let asset = store
+            .get_published_asset_ref(&slug, &path)
+            .await
+            .map_err(Problem::from)?
+            .ok_or_else(Problem::not_found)?;
+        let etag = asset_etag(&asset.content_hash);
+        if if_none_match_hits(&headers, &etag) {
+            return Ok(not_modified(&etag));
+        }
+    }
+    let asset = store
         .get_published_asset(&slug, &path)
         .await
         .map_err(Problem::from)?
         .ok_or_else(Problem::not_found)?;
 
     let etag = asset_etag(&asset.content_hash);
-    if if_none_match_hits(&headers, &etag) {
-        return Ok(not_modified(&etag));
-    }
     let mut response = Response::new(Body::from(asset.content));
     let content_type = asset
         .content_type
@@ -192,30 +204,28 @@ fn parse_optional_language(raw: Option<&str>) -> Result<Option<Language>, Proble
 }
 
 fn choose_translation<'a>(
-    post: &'a PublishedPost,
+    post: &'a PublishedSummary,
     requested: Option<&Language>,
-) -> &'a Translation {
-    let copy = &post.copy;
+) -> &'a TranslationSummary {
     requested
-        .and_then(|language| copy.translation(language))
-        .or_else(|| copy.translation(&copy.default_language))
-        .or_else(|| copy.translations.first())
+        .and_then(|language| post.translation(language))
+        .or_else(|| post.translation(&post.default_language))
+        .or_else(|| post.translations.first())
         .expect("published posts always carry a translation")
 }
 
-fn summary(post: &PublishedPost, translation: &Translation) -> PostSummary {
-    let copy = &post.copy;
+fn summary(post: &PublishedSummary, translation: &TranslationSummary) -> PostSummary {
     PostSummary {
         id: post.id.to_string(),
         slug: post.slug.to_string(),
-        languages: copy
+        languages: post
             .translations
             .iter()
             .map(|t| t.language.to_string())
             .collect(),
-        default_language: copy.default_language.to_string(),
-        tags: copy.tags.clone(),
-        published_at: copy.published_at,
+        default_language: post.default_language.to_string(),
+        tags: post.tags.clone(),
+        published_at: post.published_at,
         title: translation.title.clone(),
         description: translation.description.clone(),
     }
