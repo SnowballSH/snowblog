@@ -8,6 +8,7 @@ repository.workspace = true
 [dependencies]
 blake3.workspace = true
 bytes.workspace = true
+comemo.workspace = true
 jiff.workspace = true
 metrics.workspace = true
 oxilangtag.workspace = true
@@ -24,4 +25,5 @@ typst-syntax.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 metrics-exporter-prometheus.workspace = true

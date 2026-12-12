@@ -6,8 +6,8 @@ use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use snowblog_core::domain::{Language, PostStatus, Slug};
-use snowblog_core::store::{PostFilter, PostRecord, StoredRender, Translation};
+use snowblog_core::domain::{Language, Slug};
+use snowblog_core::store::{PublishedFilter, PublishedPost, StoredRender, Translation};
 
 use crate::etag::{asset_etag, if_none_match_hits, post_etag};
 use crate::problem::Problem;
@@ -61,20 +61,19 @@ pub async fn list_posts(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, Problem> {
     let language = parse_optional_language(query.language.as_deref())?;
-    let records = state
+    let published = state
         .service
         .store()
-        .list_posts(PostFilter {
-            status: Some(PostStatus::Published),
+        .list_published(PublishedFilter {
             tag: query.tag,
             limit: query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
             offset: query.offset.unwrap_or(0),
         })
         .await
         .map_err(Problem::from)?;
-    let posts: Vec<PostSummary> = records
+    let posts: Vec<PostSummary> = published
         .iter()
-        .map(|record| summary(record, choose_translation(record, language.as_ref())))
+        .map(|post| summary(post, choose_translation(post, language.as_ref())))
         .collect();
     Ok(Json(json!({ "posts": posts })))
 }
@@ -85,19 +84,20 @@ pub async fn get_post(
     Query(query): Query<DetailQuery>,
     headers: HeaderMap,
 ) -> Result<Response, Problem> {
-    let record = published_record(&state, &slug).await?;
+    let post = published_post(&state, &slug).await?;
+    let copy = &post.copy;
     let language = parse_optional_language(query.language.as_deref())?;
     let translation = match &language {
-        Some(requested) => record.translation(requested).ok_or(Problem::new(
+        Some(requested) => copy.translation(requested).ok_or(Problem::new(
             StatusCode::NOT_FOUND,
             "language_not_available",
             format!("post {slug} has no {requested} translation"),
         ))?,
-        None => record
-            .translation(&record.post.default_language)
+        None => copy
+            .translation(&copy.default_language)
             .ok_or_else(|| Problem::internal("default translation missing"))?,
     };
-    let render = match record.render(&translation.language) {
+    let render = match copy.render(&translation.language) {
         Some(render) => render,
         None if language.is_some() => {
             return Err(Problem::new(
@@ -113,7 +113,7 @@ pub async fn get_post(
     };
 
     let etag = post_etag(
-        record.post.revision.0,
+        copy.revision.0,
         translation.language.as_str(),
         &render.input_hash,
         &render.renderer_version,
@@ -123,7 +123,7 @@ pub async fn get_post(
     }
 
     let detail = PostDetail {
-        summary: summary(&record, translation),
+        summary: summary(&post, translation),
         language: translation.language.to_string(),
         html: render.html.clone(),
         rendered_with: rendered_with(render),
@@ -140,11 +140,11 @@ pub async fn get_asset(
     Path((slug, path)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, Problem> {
-    let record = published_record(&state, &slug).await?;
+    let slug = Slug::parse(&slug).map_err(|_| Problem::not_found())?;
     let asset = state
         .service
         .store()
-        .get_asset(&record.post.slug, &path)
+        .get_published_asset(&slug, &path)
         .await
         .map_err(Problem::from)?
         .ok_or_else(Problem::not_found)?;
@@ -167,19 +167,15 @@ pub async fn get_asset(
     Ok(response)
 }
 
-async fn published_record(state: &AppState, slug: &str) -> Result<PostRecord, Problem> {
+async fn published_post(state: &AppState, slug: &str) -> Result<PublishedPost, Problem> {
     let slug = Slug::parse(slug).map_err(|_| Problem::not_found())?;
-    let record = state
+    state
         .service
         .store()
-        .get_post(&slug)
+        .get_published(&slug)
         .await
         .map_err(Problem::from)?
-        .ok_or_else(Problem::not_found)?;
-    if record.post.status != PostStatus::Published {
-        return Err(Problem::not_found());
-    }
-    Ok(record)
+        .ok_or_else(Problem::not_found)
 }
 
 fn parse_optional_language(raw: Option<&str>) -> Result<Option<Language>, Problem> {
@@ -195,26 +191,31 @@ fn parse_optional_language(raw: Option<&str>) -> Result<Option<Language>, Proble
     .transpose()
 }
 
-fn choose_translation<'a>(record: &'a PostRecord, requested: Option<&Language>) -> &'a Translation {
+fn choose_translation<'a>(
+    post: &'a PublishedPost,
+    requested: Option<&Language>,
+) -> &'a Translation {
+    let copy = &post.copy;
     requested
-        .and_then(|language| record.translation(language))
-        .or_else(|| record.translation(&record.post.default_language))
-        .or_else(|| record.translations.first())
+        .and_then(|language| copy.translation(language))
+        .or_else(|| copy.translation(&copy.default_language))
+        .or_else(|| copy.translations.first())
         .expect("published posts always carry a translation")
 }
 
-fn summary(record: &PostRecord, translation: &Translation) -> PostSummary {
+fn summary(post: &PublishedPost, translation: &Translation) -> PostSummary {
+    let copy = &post.copy;
     PostSummary {
-        id: record.post.id.to_string(),
-        slug: record.post.slug.to_string(),
-        languages: record
+        id: post.id.to_string(),
+        slug: post.slug.to_string(),
+        languages: copy
             .translations
             .iter()
             .map(|t| t.language.to_string())
             .collect(),
-        default_language: record.post.default_language.to_string(),
-        tags: record.post.tags.clone(),
-        published_at: record.post.published_at,
+        default_language: copy.default_language.to_string(),
+        tags: copy.tags.clone(),
+        published_at: copy.published_at,
         title: translation.title.clone(),
         description: translation.description.clone(),
     }

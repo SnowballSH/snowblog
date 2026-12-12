@@ -4,7 +4,7 @@ import { building } from '$app/env';
 import { resolve as resolvePath } from '$app/paths';
 import { getConfig, initConfig, loadConfig } from '#lib/server/config.js';
 import { crossSiteViolation, identityFrom } from '#lib/server/guard.js';
-import { observeRequest, startMetricsServer } from '#lib/server/metrics.js';
+import { observeRequest, routeLabel, startMetricsServer } from '#lib/server/metrics.js';
 
 const HEALTH_PATH = `${resolvePath('/')}healthz`;
 
@@ -35,7 +35,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 	observeRequest(
 		event.request.method,
-		event.route.id ?? event.url.pathname,
+		routeLabel(event.route.id),
 		response.status,
 		(performance.now() - started) / 1000
 	);

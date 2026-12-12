@@ -29,10 +29,18 @@ pub struct Config {
     pub max_source_bytes: usize,
     #[arg(long, env = "SNOWBLOG_MAX_ASSET_BYTES", default_value_t = 5 * 1024 * 1024)]
     pub max_asset_bytes: usize,
+    #[arg(
+        long,
+        env = "SNOWBLOG_MAX_POST_ASSET_BYTES",
+        default_value_t = 32 * 1024 * 1024
+    )]
+    pub max_post_asset_bytes: usize,
     #[arg(long, env = "SNOWBLOG_MAX_HTML_BYTES", default_value_t = 2 * 1024 * 1024)]
     pub max_html_bytes: usize,
     #[arg(long, env = "SNOWBLOG_RENDER_TIMEOUT_SECS", default_value_t = 10)]
     pub render_timeout_secs: u64,
+    #[arg(long, env = "SNOWBLOG_MAX_CONCURRENT_RENDERS", default_value_t = 2)]
+    pub max_concurrent_renders: usize,
 }
 
 impl Config {
@@ -40,8 +48,10 @@ impl Config {
         RenderLimits {
             max_source_bytes: self.max_source_bytes,
             max_asset_bytes: self.max_asset_bytes,
+            max_post_asset_bytes: self.max_post_asset_bytes,
             max_html_bytes: self.max_html_bytes,
             timeout: Duration::from_secs(self.render_timeout_secs),
+            max_concurrent_renders: self.max_concurrent_renders,
         }
     }
 }

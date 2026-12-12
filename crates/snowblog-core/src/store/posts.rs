@@ -1,6 +1,7 @@
 use jiff::Timestamp;
 use std::time::Instant;
 
+use super::published::{drop_published_copy, promote_draft};
 use super::{
     NewPost, PostFilter, PostPatch, PostRecord, Store, StoreError, bump_revision,
     is_unique_violation, lock_post, now_string,
@@ -14,7 +15,7 @@ impl Store {
         let result = async {
             let id = PostId::generate().to_string();
             let now = now_string();
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let inserted = sqlx::query(
                 "INSERT INTO posts (id, slug, status, default_language, revision, published_at, created_at, updated_at)
                  VALUES (?, ?, 'draft', ?, 1, ?, ?, ?)",
@@ -51,7 +52,7 @@ impl Store {
     ) -> Result<PostRecord, StoreError> {
         let started = Instant::now();
         let result = async {
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let locked = lock_post(&mut tx, slug, expected).await?;
 
             if let Some(new_slug) = &patch.slug {
@@ -109,6 +110,9 @@ impl Store {
         result
     }
 
+    /// Changes the lifecycle status and keeps the published copy in step:
+    /// `Published` promotes the working copy at the new revision, any other
+    /// status removes the published copy.
     pub async fn set_status(
         &self,
         slug: &Slug,
@@ -118,7 +122,7 @@ impl Store {
     ) -> Result<PostRecord, StoreError> {
         let started = Instant::now();
         let result = async {
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let locked = lock_post(&mut tx, slug, expected).await?;
             sqlx::query("UPDATE posts SET status = ? WHERE id = ?")
                 .bind(status.as_str())
@@ -135,6 +139,11 @@ impl Store {
                 .await?;
             }
             bump_revision(&mut tx, &locked.id).await?;
+            if status == PostStatus::Published {
+                promote_draft(&mut tx, &locked.id).await?;
+            } else {
+                drop_published_copy(&mut tx, &locked.id).await?;
+            }
             tx.commit().await?;
             self.fetch_record_by_id(&locked.id).await
         }
@@ -146,7 +155,7 @@ impl Store {
     pub async fn delete_post(&self, slug: &Slug, expected: Revision) -> Result<(), StoreError> {
         let started = Instant::now();
         let result = async {
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let locked = lock_post(&mut tx, slug, expected).await?;
             sqlx::query("DELETE FROM posts WHERE id = ?")
                 .bind(&locked.id)

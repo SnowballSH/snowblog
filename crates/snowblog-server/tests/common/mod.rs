@@ -51,7 +51,12 @@ pub async fn app_without_admin() -> TestApp {
 }
 
 async fn build(with_admin: bool) -> TestApp {
-    let dir = TempDir::new().unwrap();
+    build_in(TempDir::new().unwrap(), with_admin).await
+}
+
+/// Builds the app over `test.db` inside `dir`, which the caller may have
+/// prepared beforehand (see [`database_path`]).
+pub async fn build_in(dir: TempDir, with_admin: bool) -> TestApp {
     let token_file = dir.path().join("admin-token");
     if with_admin {
         std::fs::write(&token_file, format!("{TEST_TOKEN}\n")).unwrap();
@@ -59,15 +64,17 @@ async fn build(with_admin: bool) -> TestApp {
     let config = Config {
         listen: "127.0.0.1:0".parse().unwrap(),
         metrics_listen: None,
-        database: dir.path().join("test.db"),
+        database: database_path(dir.path()),
         admin_token_file: with_admin.then(|| token_file.clone()),
         package_root: package_root(),
         font_dirs: Vec::new(),
         asset_url_template: "/api/v1/posts/{slug}/assets/".to_string(),
         max_source_bytes: 512 * 1024,
         max_asset_bytes: 64 * 1024,
+        max_post_asset_bytes: 96 * 1024,
         max_html_bytes: 2 * 1024 * 1024,
         render_timeout_secs: 30,
+        max_concurrent_renders: 2,
     };
     let router = build_app(config.clone()).await.unwrap();
     TestApp {
@@ -75,6 +82,10 @@ async fn build(with_admin: bool) -> TestApp {
         config,
         _dir: dir,
     }
+}
+
+pub fn database_path(dir: &Path) -> PathBuf {
+    dir.join("test.db")
 }
 
 pub fn package_root() -> PathBuf {

@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use typst::foundations::Bytes;
 use typst::utils::LazyHash;
 use typst::{Feature, Library, LibraryExt};
@@ -21,6 +22,7 @@ use crate::domain::{Diagnostic, Severity};
 use world::PostWorld;
 
 const RENDERER_VERSION: &str = env!("SNOWBLOG_TYPST_VERSION");
+const MEMOIZED_RENDER_GENERATIONS: usize = 8;
 const DEVELOPMENT_WARNING: &str = "html export is under active development and incomplete";
 
 #[derive(Clone, Debug, Default)]
@@ -64,7 +66,14 @@ impl RenderOutcome {
     }
 }
 
+/// One of the renderer's concurrent compile slots. It is released when the
+/// compile it was handed to finishes, not when its caller stops waiting.
+pub struct RenderSlot {
+    _permit: OwnedSemaphorePermit,
+}
+
 pub struct Renderer {
+    slots: Arc<Semaphore>,
     library: Arc<LazyHash<Library>>,
     fonts: Arc<FontStore>,
     package_root: PathBuf,
@@ -77,6 +86,7 @@ impl Renderer {
             .with_features([Feature::Html].into_iter().collect())
             .build();
         Self {
+            slots: Arc::new(Semaphore::new(limits.max_concurrent_renders.max(1))),
             library: Arc::new(LazyHash::new(library)),
             fonts: Arc::new(fonts::load_fonts(&extra_font_dirs)),
             package_root,
@@ -92,7 +102,28 @@ impl Renderer {
         self.limits
     }
 
+    /// Waits for a compile slot for at most the render timeout. Reserve
+    /// before loading a render's assets so waiting renders hold no blobs.
+    pub async fn reserve(&self) -> Result<RenderSlot, RenderOutcome> {
+        let acquire = Arc::clone(&self.slots).acquire_owned();
+        match tokio::time::timeout(self.limits.timeout, acquire).await {
+            Ok(Ok(permit)) => Ok(RenderSlot { _permit: permit }),
+            Ok(Err(_)) => Err(RenderOutcome::failure("the renderer is shut down")),
+            Err(_) => Err(RenderOutcome::failure(format!(
+                "no render slot became free within {:?}",
+                self.limits.timeout
+            ))),
+        }
+    }
+
     pub async fn render(&self, input: RenderInput) -> RenderOutcome {
+        match self.reserve().await {
+            Ok(slot) => self.render_in(slot, input).await,
+            Err(busy) => busy,
+        }
+    }
+
+    pub async fn render_in(&self, slot: RenderSlot, input: RenderInput) -> RenderOutcome {
         if input.source.len() > self.limits.max_source_bytes {
             return RenderOutcome::failure(format!(
                 "source is {} bytes, exceeding the {} byte limit",
@@ -119,7 +150,7 @@ impl Renderer {
         let assets: HashMap<String, Bytes> = input
             .assets
             .into_iter()
-            .map(|asset| (asset.path, Bytes::new(asset.content.to_vec())))
+            .map(|asset| (asset.path, Bytes::new(asset.content)))
             .collect();
         let library = Arc::clone(&self.library);
         let fonts = Arc::clone(&self.fonts);
@@ -127,20 +158,11 @@ impl Renderer {
         let max_html_bytes = self.limits.max_html_bytes;
 
         let compile = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
             let world = PostWorld::new(library, fonts, source, assets, package_root);
-            let result = typst::compile::<HtmlDocument>(&world);
-            let warnings = convert_diagnostics(&result.warnings);
-            match result.output {
-                Ok(document) => match typst_html::html(&document, &HtmlOptions { pretty: false }) {
-                    Ok(html) => RenderOutcome::Success { html, warnings },
-                    Err(errors) => RenderOutcome::Failure {
-                        diagnostics: convert_diagnostics(&errors),
-                    },
-                },
-                Err(errors) => RenderOutcome::Failure {
-                    diagnostics: convert_diagnostics(&errors),
-                },
-            }
+            let outcome = compile_to_html(&world);
+            comemo::evict(MEMOIZED_RENDER_GENERATIONS);
+            outcome
         });
 
         let outcome = match tokio::time::timeout(self.limits.timeout, compile).await {
@@ -163,6 +185,22 @@ impl Renderer {
             }
             other => other,
         }
+    }
+}
+
+fn compile_to_html(world: &PostWorld) -> RenderOutcome {
+    let result = typst::compile::<HtmlDocument>(world);
+    let warnings = convert_diagnostics(&result.warnings);
+    match result.output {
+        Ok(document) => match typst_html::html(&document, &HtmlOptions { pretty: false }) {
+            Ok(html) => RenderOutcome::Success { html, warnings },
+            Err(errors) => RenderOutcome::Failure {
+                diagnostics: convert_diagnostics(&errors),
+            },
+        },
+        Err(errors) => RenderOutcome::Failure {
+            diagnostics: convert_diagnostics(&errors),
+        },
     }
 }
 

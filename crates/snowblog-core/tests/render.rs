@@ -231,3 +231,43 @@ async fn broken_source_reports_error_diagnostics() {
 async fn version_reports_pinned_typst() {
     assert_eq!(renderer().version(), "0.15.1");
 }
+
+#[tokio::test]
+async fn a_render_waits_for_a_slot_and_gives_up_after_the_timeout() {
+    let limits = RenderLimits {
+        timeout: Duration::from_millis(50),
+        max_concurrent_renders: 1,
+        ..RenderLimits::default()
+    };
+    let single = Renderer::new(package_root(), Vec::new(), limits);
+    let held = single.reserve().await.expect("the only slot is free");
+
+    let diagnostics = expect_failure(single.render(input("= Queued")).await);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.message.contains("no render slot")),
+        "no slot refusal in {diagnostics:?}"
+    );
+
+    drop(held);
+    assert!(single.reserve().await.is_ok());
+}
+
+#[tokio::test]
+async fn a_timed_out_compile_keeps_its_slot_until_it_finishes() {
+    let limits = RenderLimits {
+        timeout: Duration::from_millis(1),
+        max_concurrent_renders: 1,
+        ..RenderLimits::default()
+    };
+    let single = Renderer::new(package_root(), Vec::new(), limits);
+    let abandoned = expect_failure(single.render(input("= Still compiling")).await);
+    assert!(abandoned.iter().any(|d| d.message.contains("timed out")));
+
+    let refused = expect_failure(single.render(input("= Behind it")).await);
+    assert!(
+        refused.iter().any(|d| d.message.contains("no render slot")),
+        "the abandoned compile released its slot early: {refused:?}"
+    );
+}

@@ -16,6 +16,10 @@ pub enum StoreError {
     NotFound,
     #[error("the default language must keep a translation")]
     DefaultLanguageViolation,
+    #[error("the post has no published copy")]
+    NotPublished,
+    #[error("the post's assets would total {total} bytes, exceeding the {limit} byte budget")]
+    AssetBudgetExceeded { total: u64, limit: u64 },
     #[error("constraint violation: {0}")]
     Constraint(String),
     #[error("database error: {0}")]

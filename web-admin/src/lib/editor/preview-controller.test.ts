@@ -68,6 +68,58 @@ describe('createPreviewController', () => {
 		expect(onResult).toHaveBeenNthCalledWith(2, 'result:c');
 	});
 
+	it('drops a queued key when the in-flight key is requested again', async () => {
+		const first = deferred<string>();
+		const run = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce('result:b');
+		const onResult = vi.fn();
+		const controller = createPreviewController(run);
+
+		controller.request('a', onResult);
+		controller.request('b', onResult);
+		controller.request('a', onResult);
+
+		first.resolve('result:a');
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(run).toHaveBeenCalledTimes(1);
+		expect(onResult).toHaveBeenCalledTimes(1);
+		expect(onResult).toHaveBeenCalledWith('result:a');
+	});
+
+	it('keeps a request started after reset() in flight when the aborted one settles', async () => {
+		const aborted = deferred<string>();
+		const current = deferred<string>();
+		const run = vi
+			.fn()
+			.mockReturnValueOnce(aborted.promise)
+			.mockReturnValueOnce(current.promise)
+			.mockResolvedValueOnce('result:c');
+		const onResult = vi.fn();
+		const controller = createPreviewController(run);
+
+		controller.request('a', onResult);
+		controller.reset();
+		controller.request('b', onResult);
+		aborted.resolve('result:a');
+		await Promise.resolve();
+		await Promise.resolve();
+		controller.request('c', onResult);
+
+		expect(run).toHaveBeenCalledTimes(2);
+
+		current.resolve('result:b');
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(run).toHaveBeenCalledTimes(3);
+		expect(run).toHaveBeenLastCalledWith('c', expect.any(AbortSignal));
+		expect(onResult).toHaveBeenNthCalledWith(1, 'result:b');
+		expect(onResult).toHaveBeenNthCalledWith(2, 'result:c');
+	});
+
 	it('discards a response that resolves after reset() bumped the generation', async () => {
 		const pending = deferred<string>();
 		const run = vi.fn(() => pending.promise);

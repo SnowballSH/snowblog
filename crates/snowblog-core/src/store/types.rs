@@ -75,7 +75,7 @@ pub struct RenderArtifact {
     pub rendered_at: Timestamp,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AssetRef {
     pub path: String,
     pub content_type: String,
@@ -91,12 +91,14 @@ pub struct Asset {
     pub updated_at: Timestamp,
 }
 
+/// The working copy of a post, plus the published copy when one exists.
 #[derive(Clone, Debug)]
 pub struct PostRecord {
     pub post: Post,
     pub translations: Vec<Translation>,
     pub renders: Vec<StoredRender>,
     pub asset_manifest: Vec<AssetRef>,
+    pub published: Option<PublishedCopy>,
 }
 
 impl PostRecord {
@@ -106,6 +108,101 @@ impl PostRecord {
 
     pub fn render(&self, language: &Language) -> Option<&StoredRender> {
         self.renders.iter().find(|r| &r.language == language)
+    }
+
+    /// What the working copy would change if it were published now; `None`
+    /// when the post has no published copy to compare against.
+    pub fn unpublished_changes(&self) -> Option<DraftChanges> {
+        let published = self.published.as_ref()?;
+        let metadata = self.post.default_language != published.default_language
+            || self.post.tags != published.tags
+            || self.post.published_at != published.published_at;
+        let same_content = |draft: &Translation, live: &Translation| {
+            draft.title == live.title
+                && draft.description == live.description
+                && draft.source == live.source
+        };
+        let edited = self.translations.iter().filter(|draft| {
+            published
+                .translation(&draft.language)
+                .is_none_or(|live| !same_content(draft, live))
+        });
+        let removed = published
+            .translations
+            .iter()
+            .filter(|live| self.translation(&live.language).is_none());
+        let mut translations: Vec<Language> = edited
+            .chain(removed)
+            .map(|translation| translation.language.clone())
+            .collect();
+        translations.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        Some(DraftChanges {
+            metadata,
+            translations,
+            assets: self.asset_manifest != published.asset_manifest,
+        })
+    }
+}
+
+/// The snapshot public reads serve: promoted from the working copy on
+/// publish and untouched by saves until the next publish.
+#[derive(Clone, Debug)]
+pub struct PublishedCopy {
+    /// The post revision this copy was promoted at; the public ETag basis.
+    pub revision: Revision,
+    pub promoted_at: Timestamp,
+    pub default_language: Language,
+    pub tags: Vec<String>,
+    pub published_at: Option<Timestamp>,
+    pub translations: Vec<Translation>,
+    pub renders: Vec<StoredRender>,
+    pub asset_manifest: Vec<AssetRef>,
+}
+
+impl PublishedCopy {
+    pub fn translation(&self, language: &Language) -> Option<&Translation> {
+        self.translations.iter().find(|t| &t.language == language)
+    }
+
+    pub fn render(&self, language: &Language) -> Option<&StoredRender> {
+        self.renders.iter().find(|r| &r.language == language)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PublishedPost {
+    pub id: PostId,
+    pub slug: Slug,
+    pub copy: PublishedCopy,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DraftChanges {
+    pub metadata: bool,
+    pub translations: Vec<Language>,
+    pub assets: bool,
+}
+
+impl DraftChanges {
+    pub fn is_empty(&self) -> bool {
+        !self.metadata && self.translations.is_empty() && !self.assets
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PublishedFilter {
+    pub tag: Option<String>,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+impl Default for PublishedFilter {
+    fn default() -> Self {
+        Self {
+            tag: None,
+            limit: 20,
+            offset: 0,
+        }
     }
 }
 

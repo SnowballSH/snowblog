@@ -16,10 +16,23 @@ impl Store {
         expected: Revision,
         asset: AssetInput,
     ) -> Result<PostRecord, StoreError> {
+        self.upsert_asset_within(slug, expected, asset, None).await
+    }
+
+    /// Stores the asset unless the working copy's assets would then total
+    /// more than `budget` bytes. A post already over the budget keeps
+    /// rendering; it only refuses to grow.
+    pub async fn upsert_asset_within(
+        &self,
+        slug: &Slug,
+        expected: Revision,
+        asset: AssetInput,
+        budget: Option<u64>,
+    ) -> Result<PostRecord, StoreError> {
         let started = Instant::now();
         let result = async {
             let content_hash = blake3::hash(&asset.content).to_hex().to_string();
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let locked = lock_post(&mut tx, slug, expected).await?;
             sqlx::query(
                 "INSERT INTO assets (post_id, path, content, content_type, content_hash, updated_at)
@@ -36,6 +49,17 @@ impl Store {
             .bind(now_string())
             .execute(&mut *tx)
             .await?;
+            if let Some(limit) = budget {
+                let total = sqlx::query_scalar::<_, i64>(
+                    "SELECT COALESCE(SUM(LENGTH(content)), 0) FROM assets WHERE post_id = ?",
+                )
+                .bind(&locked.id)
+                .fetch_one(&mut *tx)
+                .await? as u64;
+                if total > limit {
+                    return Err(StoreError::AssetBudgetExceeded { total, limit });
+                }
+            }
             bump_revision(&mut tx, &locked.id).await?;
             tx.commit().await?;
             self.fetch_record_by_id(&locked.id).await
@@ -53,7 +77,7 @@ impl Store {
     ) -> Result<PostRecord, StoreError> {
         let started = Instant::now();
         let result = async {
-            let mut tx = self.pool().begin().await?;
+            let mut tx = self.begin_write().await?;
             let locked = lock_post(&mut tx, slug, expected).await?;
             let deleted = sqlx::query("DELETE FROM assets WHERE post_id = ? AND path = ?")
                 .bind(&locked.id)

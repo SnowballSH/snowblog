@@ -18,6 +18,7 @@ const {
 	putAsset,
 	deleteAsset,
 	publish,
+	discardDraft,
 	unpublish,
 	archive
 } = vi.hoisted(() => ({
@@ -29,6 +30,7 @@ const {
 	putAsset: vi.fn(),
 	deleteAsset: vi.fn(),
 	publish: vi.fn(),
+	discardDraft: vi.fn(),
 	unpublish: vi.fn(),
 	archive: vi.fn()
 }));
@@ -44,6 +46,7 @@ vi.mock('#lib/server/client.js', async (importOriginal) => {
 		putAsset = putAsset;
 		deleteAsset = deleteAsset;
 		publish = publish;
+		discardDraft = discardDraft;
 		unpublish = unpublish;
 		archive = archive;
 	}
@@ -85,6 +88,9 @@ function post(overrides: Partial<AdminPost> = {}): AdminPost {
 		renders: [],
 		assets: [],
 		freshness: [],
+		published: null,
+		has_unpublished_changes: false,
+		unpublished_changes: null,
 		...overrides
 	};
 }
@@ -325,6 +331,58 @@ describe('actions.publish', () => {
 
 		expect(publish).toHaveBeenCalledWith('my-post', 3);
 		expect(result.ok).toBe(true);
+	});
+});
+
+describe('actions.discardDraft', () => {
+	it('discards at the form revision and records an ok audit', async () => {
+		discardDraft.mockResolvedValue(post({ status: 'published' }));
+
+		const result = (await actions.discardDraft(event({ revision: '3' }))) as Outcome;
+
+		expect(discardDraft).toHaveBeenCalledWith('my-post', 3);
+		expect(result.ok).toBe(true);
+		expect(recordAudit).toHaveBeenCalledWith(
+			expect.objectContaining({ action: 'discardDraft', outcome: 'ok', user: 'alice' })
+		);
+	});
+
+	it('rejects a missing revision without calling the API', async () => {
+		const result = (await actions.discardDraft(event({ revision: 'x' }))) as {
+			status: number;
+		};
+
+		expect(discardDraft).not.toHaveBeenCalled();
+		expect(result.status).toBe(400);
+	});
+
+	it('reports a revision conflict as a 409 conflict outcome', async () => {
+		discardDraft.mockRejectedValue(
+			new ApiError({ status: 412, detail: 'expected revision 3, actual 4' }, true)
+		);
+
+		const result = (await actions.discardDraft(event({ revision: '3' }))) as {
+			status: number;
+			data: Outcome;
+		};
+
+		expect(result.status).toBe(409);
+		expect(result.data.conflict).toBe(true);
+	});
+
+	it('passes through the refusal for a post that was never published', async () => {
+		discardDraft.mockRejectedValue(
+			new ApiError({ status: 409, detail: 'the post has no published copy to restore' }, false)
+		);
+
+		const result = (await actions.discardDraft(event({ revision: '3' }))) as {
+			status: number;
+			data: Outcome;
+		};
+
+		expect(result.status).toBe(409);
+		expect(result.data.conflict).toBeUndefined();
+		expect(result.data.message).toBe('the post has no published copy to restore');
 	});
 });
 

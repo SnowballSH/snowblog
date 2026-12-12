@@ -10,7 +10,8 @@ use snowblog_core::domain::{Language, PostStatus, Slug};
 use snowblog_core::render::RenderOutcome;
 use snowblog_core::service::{RerenderScope, SaveOutcome, TranslationFreshness, TranslationRender};
 use snowblog_core::store::{
-    AssetInput, AssetRef, NewPost, PostFilter, PostPatch, PostRecord, TranslationInput,
+    AssetInput, AssetRef, DraftChanges, NewPost, PostFilter, PostPatch, PostRecord, PublishedCopy,
+    TranslationInput,
 };
 
 use crate::precondition::IfMatch;
@@ -32,6 +33,29 @@ pub struct AdminPost {
     renders: Vec<AdminRender>,
     assets: Vec<AssetRef>,
     freshness: Vec<TranslationFreshness>,
+    published: Option<AdminPublished>,
+    has_unpublished_changes: bool,
+    unpublished_changes: Option<DraftChanges>,
+}
+
+/// The copy public reads serve, without sources or HTML.
+#[derive(Serialize)]
+struct AdminPublished {
+    revision: i64,
+    promoted_at: Timestamp,
+    published_at: Option<Timestamp>,
+    default_language: String,
+    tags: Vec<String>,
+    translations: Vec<AdminPublishedTranslation>,
+    assets: Vec<AssetRef>,
+    freshness: Vec<TranslationFreshness>,
+}
+
+#[derive(Serialize)]
+struct AdminPublishedTranslation {
+    language: String,
+    title: String,
+    description: String,
 }
 
 #[derive(Serialize)]
@@ -52,7 +76,29 @@ struct AdminRender {
     rendered_at: Timestamp,
 }
 
+fn admin_published(state: &AppState, record: &PostRecord, copy: &PublishedCopy) -> AdminPublished {
+    AdminPublished {
+        revision: copy.revision.0,
+        promoted_at: copy.promoted_at,
+        published_at: copy.published_at,
+        default_language: copy.default_language.to_string(),
+        tags: copy.tags.clone(),
+        translations: copy
+            .translations
+            .iter()
+            .map(|t| AdminPublishedTranslation {
+                language: t.language.to_string(),
+                title: t.title.clone(),
+                description: t.description.clone(),
+            })
+            .collect(),
+        assets: copy.asset_manifest.clone(),
+        freshness: state.service.published_freshness(&record.post.slug, copy),
+    }
+}
+
 fn admin_post(state: &AppState, record: &PostRecord) -> AdminPost {
+    let unpublished_changes = record.unpublished_changes();
     AdminPost {
         id: record.post.id.to_string(),
         slug: record.post.slug.to_string(),
@@ -87,6 +133,14 @@ fn admin_post(state: &AppState, record: &PostRecord) -> AdminPost {
             .collect(),
         assets: record.asset_manifest.clone(),
         freshness: state.service.freshness(record),
+        published: record
+            .published
+            .as_ref()
+            .map(|copy| admin_published(state, record, copy)),
+        has_unpublished_changes: unpublished_changes
+            .as_ref()
+            .is_some_and(|changes| !changes.is_empty()),
+        unpublished_changes,
     }
 }
 
@@ -374,6 +428,20 @@ pub async fn publish(
     let record = state
         .service
         .publish(&slug, revision)
+        .await
+        .map_err(Problem::from)?;
+    Ok(Json(admin_post(&state, &record)))
+}
+
+pub async fn discard_draft(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    IfMatch(revision): IfMatch,
+) -> Result<Json<AdminPost>, Problem> {
+    let slug = parse_slug(&slug)?;
+    let record = state
+        .service
+        .discard_draft(&slug, revision)
         .await
         .map_err(Problem::from)?;
     Ok(Json(admin_post(&state, &record)))

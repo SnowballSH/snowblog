@@ -1,6 +1,9 @@
 import type { AdminConfig } from './config.js';
 import type { AdminPost, PreviewResult, Problem } from '../api/types.js';
 
+export const READ_TIMEOUT_MS = 10_000;
+export const MUTATION_TIMEOUT_MS = 120_000;
+
 export class ApiError extends Error {
 	constructor(
 		public readonly problem: Problem,
@@ -16,6 +19,23 @@ interface RequestOptions {
 	json?: unknown;
 	body?: Uint8Array;
 	contentType?: string;
+	signal?: AbortSignal;
+}
+
+function timeoutFor(method: string): number {
+	return method === 'GET' ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS;
+}
+
+function isTimeout(cause: unknown): boolean {
+	return cause instanceof Error && cause.name === 'TimeoutError';
+}
+
+function timeoutProblem(timeoutMs: number): Problem {
+	return {
+		status: 504,
+		title: 'Gateway Timeout',
+		detail: `snowblog API did not respond within ${timeoutMs} ms`
+	};
 }
 
 export class AdminApi {
@@ -103,11 +123,11 @@ export class AdminApi {
 		return result.post;
 	}
 
-	async preview(slug: string, source: string): Promise<PreviewResult> {
+	async preview(slug: string, source: string, signal?: AbortSignal): Promise<PreviewResult> {
 		return this.request<PreviewResult>(
 			'POST',
 			`/api/v1/admin/posts/${encodeURIComponent(slug)}/preview`,
-			{ json: { source } }
+			{ json: { source }, signal }
 		);
 	}
 
@@ -115,6 +135,14 @@ export class AdminApi {
 		return this.request<AdminPost>(
 			'POST',
 			`/api/v1/admin/posts/${encodeURIComponent(slug)}/publish`,
+			{ revision }
+		);
+	}
+
+	async discardDraft(slug: string, revision: number): Promise<AdminPost> {
+		return this.request<AdminPost>(
+			'POST',
+			`/api/v1/admin/posts/${encodeURIComponent(slug)}/discard`,
 			{ revision }
 		);
 	}
@@ -136,6 +164,23 @@ export class AdminApi {
 	}
 
 	private async request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+		const timeoutMs = timeoutFor(method);
+		const timeout = AbortSignal.timeout(timeoutMs);
+		const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+		try {
+			return await this.send<T>(method, path, options, signal);
+		} catch (cause) {
+			if (isTimeout(cause)) throw new ApiError(timeoutProblem(timeoutMs), false);
+			throw cause;
+		}
+	}
+
+	private async send<T>(
+		method: string,
+		path: string,
+		options: RequestOptions,
+		signal: AbortSignal
+	): Promise<T> {
 		const headers = new Headers();
 		headers.set('authorization', `Bearer ${this.config.adminToken}`);
 		if (options.revision !== undefined) {
@@ -154,7 +199,8 @@ export class AdminApi {
 		const response = await this.fetchFn(`${this.config.apiUrl}${path}`, {
 			method,
 			headers,
-			body: requestBody
+			body: requestBody,
+			signal
 		});
 
 		if (!response.ok) {

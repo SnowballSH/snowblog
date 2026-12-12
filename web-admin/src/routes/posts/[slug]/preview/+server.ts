@@ -29,7 +29,7 @@ export const POST: RequestHandler = async ({ request, params, locals, fetch }) =
 
 	const api = new AdminApi(getConfig(), fetch);
 	try {
-		const result = await api.preview(params.slug, source);
+		const result = await api.preview(params.slug, source, request.signal);
 		recordAudit({
 			user: locals.user,
 			action: 'preview',

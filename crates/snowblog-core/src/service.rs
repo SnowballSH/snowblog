@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,8 @@ use thiserror::Error;
 use crate::domain::{Diagnostic, Language, PostStatus, Revision, Slug};
 use crate::render::{RenderAsset, RenderInput, RenderOptions, RenderOutcome, Renderer, input_hash};
 use crate::store::{
-    AssetInput, PostFilter, PostRecord, RenderArtifact, Store, StoreError, TranslationInput,
+    Asset, AssetInput, AssetRef, PostFilter, PostRecord, PublishedCopy, RenderArtifact, Store,
+    StoreError, StoredRender, Translation, TranslationInput,
 };
 use crate::telemetry::{
     RenderOperation, RenderOutcome as MetricRenderOutcome, record_render_attempt,
@@ -56,10 +57,18 @@ pub enum RerenderScope {
     All,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostCopy {
+    Draft,
+    Published,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct RerenderReport {
     pub slug: Slug,
     pub language: Language,
+    pub copy: PostCopy,
     pub outcome: RerenderOutcome,
 }
 
@@ -128,26 +137,39 @@ impl BlogService {
         &self.renderer
     }
 
+    /// Freshness of the working copy's renders: what the publish gate checks.
     pub fn freshness(&self, record: &PostRecord) -> Vec<TranslationFreshness> {
-        let manifest = manifest_pairs(record);
-        let prefix = self.asset_url_prefix(record);
-        record
+        self.content_freshness(&CopyContent::draft(record))
+    }
+
+    /// Freshness of the renders public reads are serving.
+    pub fn published_freshness(
+        &self,
+        slug: &Slug,
+        published: &PublishedCopy,
+    ) -> Vec<TranslationFreshness> {
+        self.content_freshness(&CopyContent::published(slug, published))
+    }
+
+    fn content_freshness(&self, content: &CopyContent<'_>) -> Vec<TranslationFreshness> {
+        content
             .translations
             .iter()
             .map(|translation| {
-                let freshness = match record.render(&translation.language) {
+                let render = content
+                    .renders
+                    .iter()
+                    .find(|render| render.language == translation.language);
+                let freshness = match render {
                     None => Freshness::Missing,
-                    Some(render) => {
-                        let expected_hash =
-                            input_hash(&translation.source, &manifest, prefix.as_deref());
-                        if render.input_hash == expected_hash
-                            && render.renderer_version == self.renderer.version()
-                        {
-                            Freshness::Fresh
-                        } else {
-                            Freshness::Stale
-                        }
+                    Some(render)
+                        if render.input_hash
+                            == self.expected_hash(content, &translation.source)
+                            && render.renderer_version == self.renderer.version() =>
+                    {
+                        Freshness::Fresh
                     }
+                    Some(_) => Freshness::Stale,
                 };
                 TranslationFreshness {
                     language: translation.language.clone(),
@@ -155,6 +177,19 @@ impl BlogService {
                 }
             })
             .collect()
+    }
+
+    fn expected_hash(&self, content: &CopyContent<'_>, source: &str) -> String {
+        let manifest: Vec<(String, String)> = content
+            .asset_manifest
+            .iter()
+            .map(|asset| (asset.path.clone(), asset.content_hash.clone()))
+            .collect();
+        input_hash(
+            source,
+            &manifest,
+            self.asset_url_prefix(content.slug).as_deref(),
+        )
     }
 
     pub async fn save_translation(
@@ -182,7 +217,11 @@ impl BlogService {
         expected: Revision,
         asset: AssetInput,
     ) -> Result<SaveOutcome, ServiceError> {
-        let record = self.store.upsert_asset(slug, expected, asset).await?;
+        let budget = self.renderer.limits().max_post_asset_bytes as u64;
+        let record = self
+            .store
+            .upsert_asset_within(slug, expected, asset, Some(budget))
+            .await?;
         self.render_all(record).await
     }
 
@@ -206,10 +245,9 @@ impl BlogService {
             .get_post(slug)
             .await?
             .ok_or(StoreError::NotFound)?;
-        let render_input = self.render_input(&record, source).await?;
-        let started = Instant::now();
-        let outcome = self.renderer.render(render_input).await;
-        let duration = started.elapsed();
+        let (outcome, duration) = self
+            .render_copy(&record.post.slug, source, PostCopy::Draft)
+            .await?;
         let metric_outcome = match &outcome {
             RenderOutcome::Success { .. } => MetricRenderOutcome::Success,
             RenderOutcome::Failure { .. } => MetricRenderOutcome::Failure,
@@ -219,6 +257,8 @@ impl BlogService {
         Ok(outcome)
     }
 
+    /// Promotes the working copy to the published copy. This is the only
+    /// operation that changes what public reads serve for a published post.
     pub async fn publish(
         &self,
         slug: &Slug,
@@ -261,6 +301,15 @@ impl BlogService {
         Ok(self.store.set_status(slug, expected, status, None).await?)
     }
 
+    /// Resets the working copy to the published copy.
+    pub async fn discard_draft(
+        &self,
+        slug: &Slug,
+        expected: Revision,
+    ) -> Result<PostRecord, ServiceError> {
+        Ok(self.store.discard_draft(slug, expected).await?)
+    }
+
     pub async fn rerender(
         &self,
         scope: RerenderScope,
@@ -292,11 +341,163 @@ impl BlogService {
                 reports.push(RerenderReport {
                     slug: record.post.slug.clone(),
                     language: entry.language,
+                    copy: PostCopy::Draft,
                     outcome,
                 });
             }
+            if record.published.is_some() {
+                reports.extend(self.rerender_published(&record, scope).await?);
+            }
         }
         Ok(reports)
+    }
+
+    /// Re-renders the published copy from its own source and assets, so a
+    /// renderer upgrade or slug rename reaches public reads without
+    /// publishing whatever the working copy holds.
+    async fn rerender_published(
+        &self,
+        record: &PostRecord,
+        scope: RerenderScope,
+    ) -> Result<Vec<RerenderReport>, ServiceError> {
+        let slug = &record.post.slug;
+        let Some(published) = &record.published else {
+            return Ok(Vec::new());
+        };
+        let content = CopyContent::published(slug, published);
+        let refreshed_draft = self.reload(record).await?;
+        let mut reports = Vec::new();
+        for entry in self.content_freshness(&content) {
+            let skip = scope == RerenderScope::Stale && entry.freshness == Freshness::Fresh;
+            let outcome = if skip {
+                RerenderOutcome::SkippedFresh
+            } else {
+                let translation = published
+                    .translation(&entry.language)
+                    .ok_or(StoreError::NotFound)?;
+                let expected = self.expected_hash(&content, &translation.source);
+                let artifact =
+                    match self.reusable_render(&refreshed_draft, &entry.language, &expected) {
+                        Some(artifact) => Some(artifact),
+                        None => {
+                            let compiled = self
+                                .compile_artifact(
+                                    slug,
+                                    translation.source.clone(),
+                                    PostCopy::Published,
+                                    expected,
+                                    RenderOperation::Rerender,
+                                )
+                                .await?
+                                .ok();
+                            record_render_attempt(
+                                RenderOperation::Rerender,
+                                if compiled.is_some() {
+                                    MetricRenderOutcome::Success
+                                } else {
+                                    MetricRenderOutcome::Failure
+                                },
+                            );
+                            compiled
+                        }
+                    };
+                match artifact {
+                    Some(artifact) => {
+                        self.store
+                            .replace_published_render(
+                                &record.post.id,
+                                &entry.language,
+                                published.revision,
+                                artifact,
+                            )
+                            .await?;
+                        RerenderOutcome::Rerendered
+                    }
+                    None => RerenderOutcome::Failed,
+                }
+            };
+            reports.push(RerenderReport {
+                slug: slug.clone(),
+                language: entry.language,
+                copy: PostCopy::Published,
+                outcome,
+            });
+        }
+        Ok(reports)
+    }
+
+    /// The working copy's render when it was compiled from exactly the input
+    /// the published copy needs, sparing a second identical compile.
+    fn reusable_render(
+        &self,
+        draft: &PostRecord,
+        language: &Language,
+        expected_hash: &str,
+    ) -> Option<RenderArtifact> {
+        draft
+            .render(language)
+            .filter(|render| {
+                render.input_hash == expected_hash
+                    && render.renderer_version == self.renderer.version()
+            })
+            .map(|render| RenderArtifact {
+                html: render.html.clone(),
+                renderer_version: render.renderer_version.clone(),
+                input_hash: render.input_hash.clone(),
+                warnings: render.warnings.clone(),
+                rendered_at: render.rendered_at,
+            })
+    }
+
+    /// Renders `source` against one copy's assets. The compile slot is taken
+    /// before the assets are read, so renders waiting their turn hold no blobs.
+    async fn render_copy(
+        &self,
+        slug: &Slug,
+        source: String,
+        copy: PostCopy,
+    ) -> Result<(RenderOutcome, Duration), StoreError> {
+        let slot = match self.renderer.reserve().await {
+            Ok(slot) => slot,
+            Err(busy) => return Ok((busy, Duration::ZERO)),
+        };
+        let assets = match copy {
+            PostCopy::Draft => self.store.get_assets(slug).await?,
+            PostCopy::Published => self.store.get_published_assets(slug).await?,
+        };
+        let started = Instant::now();
+        let outcome = self
+            .renderer
+            .render_in(slot, self.render_input(slug, source, assets))
+            .await;
+        Ok((outcome, started.elapsed()))
+    }
+
+    async fn compile_artifact(
+        &self,
+        slug: &Slug,
+        source: String,
+        copy: PostCopy,
+        input_hash: String,
+        operation: RenderOperation,
+    ) -> Result<Result<RenderArtifact, Vec<Diagnostic>>, StoreError> {
+        let (outcome, duration) = self.render_copy(slug, source, copy).await?;
+        Ok(match outcome {
+            RenderOutcome::Success { html, warnings } => {
+                record_render_duration(operation, MetricRenderOutcome::Success, duration);
+                Ok(RenderArtifact {
+                    html,
+                    renderer_version: self.renderer.version().to_string(),
+                    input_hash,
+                    warnings,
+                    rendered_at: Timestamp::now(),
+                })
+            }
+            RenderOutcome::Failure { diagnostics } => {
+                record_render_duration(operation, MetricRenderOutcome::Failure, duration);
+                Err(diagnostics)
+            }
+        })
     }
 
     async fn render_all(&self, record: PostRecord) -> Result<SaveOutcome, ServiceError> {
@@ -326,35 +527,22 @@ impl BlogService {
             .translation(language)
             .ok_or(StoreError::NotFound)?
             .clone();
-        let render_input = self
-            .render_input(record, translation.source.clone())
-            .await?;
-        let started = Instant::now();
-        let outcome = self.renderer.render(render_input).await;
-        let duration = started.elapsed();
-        record_render_duration(
-            operation,
-            match &outcome {
-                RenderOutcome::Success { .. } => MetricRenderOutcome::Success,
-                RenderOutcome::Failure { .. } => MetricRenderOutcome::Failure,
-            },
-            duration,
-        );
-        let render = match outcome {
-            RenderOutcome::Success { html, warnings } => {
+        let content = CopyContent::draft(record);
+        let expected = self.expected_hash(&content, &translation.source);
+        let render = match self
+            .compile_artifact(
+                &record.post.slug,
+                translation.source.clone(),
+                PostCopy::Draft,
+                expected,
+                operation,
+            )
+            .await?
+        {
+            Ok(artifact) => {
                 #[cfg(test)]
                 self.wait_at_post_render_checkpoint().await;
-                let artifact = RenderArtifact {
-                    html,
-                    renderer_version: self.renderer.version().to_string(),
-                    input_hash: input_hash(
-                        &translation.source,
-                        &manifest_pairs(record),
-                        self.asset_url_prefix(record).as_deref(),
-                    ),
-                    warnings: warnings.clone(),
-                    rendered_at: Timestamp::now(),
-                };
+                let warnings = artifact.warnings.clone();
                 let stored = self
                     .store
                     .replace_render(&record.post.id, language, record.post.revision, artifact)
@@ -376,7 +564,7 @@ impl BlogService {
                 );
                 RenderStatus::Ok { warnings }
             }
-            RenderOutcome::Failure { diagnostics } => {
+            Err(diagnostics) => {
                 record_render_attempt(operation, MetricRenderOutcome::Failure);
                 RenderStatus::Failed { diagnostics }
             }
@@ -387,33 +575,26 @@ impl BlogService {
         })
     }
 
-    fn asset_url_prefix(&self, record: &PostRecord) -> Option<String> {
+    fn asset_url_prefix(&self, slug: &Slug) -> Option<String> {
         self.asset_url_template
             .as_ref()
-            .map(|template| template.replace("{slug}", record.post.slug.as_str()))
+            .map(|template| template.replace("{slug}", slug.as_str()))
     }
 
-    async fn render_input(
-        &self,
-        record: &PostRecord,
-        source: String,
-    ) -> Result<RenderInput, ServiceError> {
-        let assets = self
-            .store
-            .get_assets(&record.post.slug)
-            .await?
-            .into_iter()
-            .map(|asset| RenderAsset {
-                path: asset.path,
-                content: asset.content.into(),
-            })
-            .collect();
-        let asset_url_prefix = self.asset_url_prefix(record);
-        Ok(RenderInput {
+    fn render_input(&self, slug: &Slug, source: String, assets: Vec<Asset>) -> RenderInput {
+        RenderInput {
             source,
-            assets,
-            options: RenderOptions { asset_url_prefix },
-        })
+            assets: assets
+                .into_iter()
+                .map(|asset| RenderAsset {
+                    path: asset.path,
+                    content: asset.content.into(),
+                })
+                .collect(),
+            options: RenderOptions {
+                asset_url_prefix: self.asset_url_prefix(slug),
+            },
+        }
     }
 
     async fn reload(&self, record: &PostRecord) -> Result<PostRecord, ServiceError> {
@@ -425,12 +606,32 @@ impl BlogService {
     }
 }
 
-fn manifest_pairs(record: &PostRecord) -> Vec<(String, String)> {
-    record
-        .asset_manifest
-        .iter()
-        .map(|asset| (asset.path.clone(), asset.content_hash.clone()))
-        .collect()
+/// The renderable content of one copy of a post, working or published.
+struct CopyContent<'a> {
+    slug: &'a Slug,
+    translations: &'a [Translation],
+    renders: &'a [StoredRender],
+    asset_manifest: &'a [AssetRef],
+}
+
+impl<'a> CopyContent<'a> {
+    fn draft(record: &'a PostRecord) -> Self {
+        Self {
+            slug: &record.post.slug,
+            translations: &record.translations,
+            renders: &record.renders,
+            asset_manifest: &record.asset_manifest,
+        }
+    }
+
+    fn published(slug: &'a Slug, published: &'a PublishedCopy) -> Self {
+        Self {
+            slug,
+            translations: &published.translations,
+            renders: &published.renders,
+            asset_manifest: &published.asset_manifest,
+        }
+    }
 }
 
 #[cfg(test)]

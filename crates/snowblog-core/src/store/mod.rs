@@ -1,14 +1,16 @@
 mod assets;
 mod error;
 mod posts;
+mod published;
 mod renders;
 mod translations;
 mod types;
 
 pub use error::StoreError;
 pub use types::{
-    Asset, AssetInput, AssetRef, NewPost, Post, PostFilter, PostPatch, PostRecord, RenderArtifact,
-    StoredRender, Translation, TranslationInput,
+    Asset, AssetInput, AssetRef, DraftChanges, NewPost, Post, PostFilter, PostPatch, PostRecord,
+    PublishedCopy, PublishedFilter, PublishedPost, RenderArtifact, StoredRender, Translation,
+    TranslationInput,
 };
 
 use std::path::Path;
@@ -69,6 +71,16 @@ impl Store {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// Every mutator reads before it writes. A deferred transaction that
+    /// upgrades after another connection has committed fails at once with
+    /// SQLITE_BUSY_SNAPSHOT, which `busy_timeout` cannot wait out; taking the
+    /// write lock up front makes overlapping writers queue instead.
+    pub(crate) async fn begin_write(
+        &self,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StoreError> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
 
     pub async fn content_counts(&self) -> Result<ContentCounts, StoreError> {
@@ -143,22 +155,31 @@ impl Store {
 
     async fn load_record(&self, row: &sqlx::sqlite::SqliteRow) -> Result<PostRecord, StoreError> {
         let id: String = row.get("id");
-        let tags = sqlx::query_scalar::<_, String>(
-            "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag",
-        )
-        .bind(&id)
-        .fetch_all(&self.pool)
-        .await?;
-        let post = row_to_post(row, tags)?;
+        let content = self.load_content(&id, &DRAFT_COPY).await?;
+        let published = self.load_published_copy(&id).await?;
+        Ok(PostRecord {
+            post: row_to_post(row, content.tags)?,
+            translations: content.translations,
+            renders: content.renders,
+            asset_manifest: content.asset_manifest,
+            published,
+        })
+    }
 
-        let translation_rows = sqlx::query(
-            "SELECT language, title, description, source, updated_at
-             FROM post_translations WHERE post_id = ? ORDER BY language",
-        )
-        .bind(&id)
-        .fetch_all(&self.pool)
-        .await?;
-        let translations = translation_rows
+    async fn load_content(
+        &self,
+        id: &str,
+        queries: &CopyQueries,
+    ) -> Result<CopyContent, StoreError> {
+        let tags = sqlx::query_scalar::<_, String>(queries.tags)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?;
+
+        let translations = sqlx::query(queries.translations)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?
             .iter()
             .map(|r| {
                 Ok(Translation {
@@ -171,14 +192,10 @@ impl Store {
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
 
-        let render_rows = sqlx::query(
-            "SELECT language, html, renderer_version, input_hash, warnings, rendered_at
-             FROM renders WHERE post_id = ? ORDER BY language",
-        )
-        .bind(&id)
-        .fetch_all(&self.pool)
-        .await?;
-        let renders = render_rows
+        let renders = sqlx::query(queries.renders)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?
             .iter()
             .map(|r| {
                 let warnings: Vec<Diagnostic> =
@@ -195,13 +212,10 @@ impl Store {
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
 
-        let asset_rows = sqlx::query(
-            "SELECT path, content_type, content_hash FROM assets WHERE post_id = ? ORDER BY path",
-        )
-        .bind(&id)
-        .fetch_all(&self.pool)
-        .await?;
-        let asset_manifest = asset_rows
+        let asset_manifest = sqlx::query(queries.assets)
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?
             .iter()
             .map(|r| AssetRef {
                 path: r.get("path"),
@@ -210,12 +224,37 @@ impl Store {
             })
             .collect();
 
-        Ok(PostRecord {
-            post,
+        Ok(CopyContent {
+            tags,
             translations,
             renders,
             asset_manifest,
         })
+    }
+
+    async fn load_published_copy(&self, id: &str) -> Result<Option<PublishedCopy>, StoreError> {
+        let row = sqlx::query(
+            "SELECT revision, default_language, published_at, promoted_at
+             FROM published_posts WHERE post_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let content = self.load_content(id, &PUBLISHED_COPY).await?;
+        let published_at: Option<String> = row.get("published_at");
+        Ok(Some(PublishedCopy {
+            revision: Revision(row.get::<i64, _>("revision")),
+            promoted_at: parse_timestamp(row.get("promoted_at"))?,
+            default_language: parse_language(row.get("default_language"))?,
+            tags: content.tags,
+            published_at: published_at.map(parse_timestamp).transpose()?,
+            translations: content.translations,
+            renders: content.renders,
+            asset_manifest: content.asset_manifest,
+        }))
     }
 
     pub(crate) async fn fetch_record_by_id(&self, id: &str) -> Result<PostRecord, StoreError> {
@@ -227,6 +266,41 @@ impl Store {
         self.load_record(&row).await
     }
 }
+
+struct CopyContent {
+    tags: Vec<String>,
+    translations: Vec<Translation>,
+    renders: Vec<StoredRender>,
+    asset_manifest: Vec<AssetRef>,
+}
+
+/// The working copy and the published copy share one shape; these are the
+/// per-copy queries that read it, each bound to a post id.
+struct CopyQueries {
+    tags: &'static str,
+    translations: &'static str,
+    renders: &'static str,
+    assets: &'static str,
+}
+
+const DRAFT_COPY: CopyQueries = CopyQueries {
+    tags: "SELECT tag FROM post_tags WHERE post_id = ? ORDER BY tag",
+    translations: "SELECT language, title, description, source, updated_at
+                   FROM post_translations WHERE post_id = ? ORDER BY language",
+    renders: "SELECT language, html, renderer_version, input_hash, warnings, rendered_at
+              FROM renders WHERE post_id = ? ORDER BY language",
+    assets: "SELECT path, content_type, content_hash FROM assets WHERE post_id = ? ORDER BY path",
+};
+
+const PUBLISHED_COPY: CopyQueries = CopyQueries {
+    tags: "SELECT tag FROM published_tags WHERE post_id = ? ORDER BY tag",
+    translations: "SELECT language, title, description, source, updated_at
+                   FROM published_translations WHERE post_id = ? ORDER BY language",
+    renders: "SELECT language, html, renderer_version, input_hash, warnings, rendered_at
+              FROM published_renders WHERE post_id = ? ORDER BY language",
+    assets: "SELECT path, content_type, content_hash
+             FROM published_assets WHERE post_id = ? ORDER BY path",
+};
 
 pub(crate) struct LockedPost {
     pub id: String,

@@ -19,7 +19,10 @@ const smokePost = {
 	],
 	renders: [],
 	assets: [],
-	freshness: [{ language: 'en', freshness: 'fresh' }]
+	freshness: [{ language: 'en', freshness: 'fresh' }],
+	published: null,
+	has_unpublished_changes: false,
+	unpublished_changes: null
 };
 
 export function startFixtureAdminApi(): { port: number; stop: () => void } {

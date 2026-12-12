@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ApiError, apiBase, fetchPost, fetchPostList } from './client.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError, READ_TIMEOUT_MS, apiBase, fetchPost, fetchPostList } from './client.js';
 import { PAGE_SIZE, type PostSummary } from './types.js';
 
 function summary(n: number): PostSummary {
@@ -19,12 +19,26 @@ function stubFetch(handler: (url: URL) => Response): typeof fetch {
 	return (input) => Promise.resolve(handler(new URL(String(input))));
 }
 
+const hangUntilAborted: typeof fetch = (_input, init) =>
+	new Promise((_resolve, reject) => {
+		const signal = init?.signal;
+		signal?.addEventListener('abort', () => reject(signal.reason));
+	});
+
+function fakeTimerTimeoutSignal(ms: number): AbortSignal {
+	const controller = new AbortController();
+	setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+	return controller.signal;
+}
+
 beforeEach(() => {
 	process.env.SNOWBLOG_API_URL = 'http://api.test';
 });
 
 afterEach(() => {
 	delete process.env.SNOWBLOG_API_URL;
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 });
 
 describe('apiBase', () => {
@@ -146,5 +160,23 @@ describe('fetchPost', () => {
 		const attempt = fetchPost(failing, 'post-1');
 		await expect(attempt).rejects.toBeInstanceOf(ApiError);
 		await expect(attempt).rejects.toMatchObject({ status: 502 });
+	});
+
+	it('maps an unanswered request onto a 504 ApiError once the read timeout elapses', async () => {
+		vi.useFakeTimers();
+		vi.spyOn(AbortSignal, 'timeout').mockImplementation(fakeTimerTimeoutSignal);
+		let settled = false;
+		const attempt = fetchPost(hangUntilAborted, 'post-1').catch((cause: unknown) => {
+			settled = true;
+			return cause;
+		});
+
+		await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1);
+		expect(settled).toBe(false);
+
+		await vi.advanceTimersByTimeAsync(1);
+		const error = await attempt;
+		expect(error).toBeInstanceOf(ApiError);
+		expect(error).toMatchObject({ status: 504 });
 	});
 });
