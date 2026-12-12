@@ -9,8 +9,8 @@ mod types;
 pub use error::StoreError;
 pub use types::{
     Asset, AssetInput, AssetRef, DraftChanges, NewPost, Post, PostFilter, PostPatch, PostRecord,
-    PublishedCopy, PublishedFilter, PublishedPost, RenderArtifact, StoredRender, Translation,
-    TranslationInput,
+    PublishedCopy, PublishedFilter, PublishedPost, PublishedSummary, RenderArtifact, StoredRender,
+    Translation, TranslationInput, TranslationSummary,
 };
 
 use std::path::Path;

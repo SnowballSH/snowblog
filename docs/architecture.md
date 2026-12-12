@@ -68,6 +68,18 @@ revision moves on every save and is deliberately not part of it, so saves
 never invalidate public caches; a publish always does. Asset ETags are the
 published asset's content hash.
 
+### Read cost
+
+Public reads load only what they return. The post list reads
+`list_published_summaries`: the page of posts, then their tags and their
+translations' titles and descriptions, in three queries inside one read
+transaction, whatever the page size; sources and rendered HTML are loaded
+only by post detail. An asset request carrying `If-None-Match` first reads
+`get_published_asset_ref` (type and content hash, no content) and answers
+304 from it; the blob is read only when a body is going to be sent, so an
+unconditional request still costs one store operation and a failed
+revalidation costs two.
+
 ### Rerender
 
 `rerender` repairs both copies independently: the working copy from its own
