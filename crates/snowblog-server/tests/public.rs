@@ -3,6 +3,9 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::{TestApp, app_without_admin, get, send, send_raw};
+use http_body_util::BodyExt;
+use metrics::set_default_local_recorder;
+use metrics_exporter_prometheus::PrometheusBuilder;
 use snowblog_core::domain::{Language, PostStatus, Revision, Slug};
 use snowblog_core::store::{AssetInput, NewPost, TranslationInput};
 
@@ -12,6 +15,23 @@ fn slug(s: &str) -> Slug {
 
 fn lang(s: &str) -> Language {
     Language::parse(s).unwrap()
+}
+
+fn store_operations(exposition: &str, operation: &str) -> f64 {
+    exposition
+        .lines()
+        .find(|line| {
+            line.starts_with("snowblog_store_operations_total{")
+                && line.contains(&format!("operation=\"{operation}\""))
+                && line.contains("result=\"ok\"")
+        })
+        .map_or(0.0, |line| {
+            line.rsplit_once(' ')
+                .expect("Prometheus sample has a value")
+                .1
+                .parse()
+                .expect("Prometheus sample value is numeric")
+        })
 }
 
 async fn seed(app: &TestApp) {
@@ -144,6 +164,53 @@ async fn list_returns_published_only_ordered() {
         2,
         "alpha should list en and zh"
     );
+}
+
+// Break caught: a listing that loads every post's sources and rendered HTML
+// to emit titles and descriptions.
+#[tokio::test(flavor = "current_thread")]
+async fn list_reads_summaries_and_not_whole_published_copies() {
+    let app = app_without_admin().await;
+    seed(&app).await;
+    let recorder = PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _recorder_guard = set_default_local_recorder(&recorder);
+
+    let (status, body) = send(&app, get("/api/v1/posts")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["posts"].as_array().unwrap().len(), 2);
+
+    let exposition = handle.render();
+    assert_eq!(
+        store_operations(&exposition, "list_published_summaries"),
+        1.0
+    );
+    for whole_copy_read in ["list_published", "get_published", "list_posts", "get_post"] {
+        assert_eq!(
+            store_operations(&exposition, whole_copy_read),
+            0.0,
+            "the listing ran {whole_copy_read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn list_entries_match_the_detail_summary() {
+    let app = app_without_admin().await;
+    seed(&app).await;
+    for language in ["en", "zh"] {
+        let (_, list) = send(&app, get(&format!("/api/v1/posts?language={language}"))).await;
+        let (_, mut detail) = send(
+            &app,
+            get(&format!("/api/v1/posts/alpha?language={language}")),
+        )
+        .await;
+        let summary = detail.as_object_mut().unwrap();
+        for detail_only in ["language", "html", "rendered_with"] {
+            assert!(summary.remove(detail_only).is_some());
+        }
+        assert_eq!(list["posts"][0], detail, "{language} entry differs");
+    }
 }
 
 #[tokio::test]
@@ -292,6 +359,61 @@ async fn asset_served_with_content_type_and_etag() {
         .unwrap();
     let cached = send_raw(&app, request).await;
     assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+}
+
+// Break caught: a conditional asset request that reads the blob before it
+// can answer 304, so revalidation costs as much as a download.
+#[tokio::test(flavor = "current_thread")]
+async fn asset_revalidation_reads_metadata_and_not_the_blob() {
+    let app = app_without_admin().await;
+    seed(&app).await;
+    let recorder = PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _recorder_guard = set_default_local_recorder(&recorder);
+    let uri = "/api/v1/posts/alpha/assets/assets/pic.png";
+    let conditional = |etag: &str| {
+        Request::builder()
+            .uri(uri)
+            .header(header::IF_NONE_MATCH, etag)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let reads = || {
+        let exposition = handle.render();
+        (
+            store_operations(&exposition, "get_published_asset_ref"),
+            store_operations(&exposition, "get_published_asset"),
+        )
+    };
+
+    let full = send_raw(&app, get(uri)).await;
+    assert_eq!(full.status(), StatusCode::OK);
+    let etag = full.headers()[header::ETAG].to_str().unwrap().to_string();
+    let content = full.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(reads(), (0.0, 1.0));
+
+    let cached = send_raw(&app, conditional(&etag)).await;
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(cached.headers()[header::ETAG].to_str().unwrap(), etag);
+    assert!(
+        cached
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty()
+    );
+    assert_eq!(reads(), (1.0, 1.0), "a 304 read the blob");
+
+    let changed = send_raw(&app, conditional("\"stale\"")).await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert_eq!(changed.headers()[header::ETAG].to_str().unwrap(), etag);
+    assert_eq!(
+        changed.into_body().collect().await.unwrap().to_bytes(),
+        content
+    );
+    assert_eq!(reads(), (2.0, 2.0));
 }
 
 #[tokio::test]
