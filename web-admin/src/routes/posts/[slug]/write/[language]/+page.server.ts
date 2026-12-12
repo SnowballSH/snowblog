@@ -100,7 +100,8 @@ export const actions: Actions = {
 			ok: true,
 			auditId,
 			message: `translation ${params.language} saved`,
-			revision: result.value.revision
+			revision: result.value.revision,
+			hasUnpublishedChanges: result.value.has_unpublished_changes
 		};
 	}
 };

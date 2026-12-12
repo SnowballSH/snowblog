@@ -24,9 +24,17 @@ present and valid.
 | `ADMIN_ALLOWED_USERS`           | Comma-separated allowlist of usernames permitted to use the dashboard                        | refuse to start           |
 | `ORIGIN`                        | Public origin of this app, used for SvelteKit's built-in origin checking on form submissions | refuse to start           |
 | `SNOWBLOG_ADMIN_METRICS_LISTEN` | Address the Prometheus exposition endpoint listens on                                        | metrics stay disabled     |
+| `BODY_SIZE_LIMIT`               | Largest request body the server accepts; must exceed the snowblog API's asset limit          | defaults to `512K`        |
 
 There is no partial startup: without a usable identity header configuration
 and a readable, non-empty token file, the app does not serve requests.
+
+`BODY_SIZE_LIMIT` is read by the adapter-node server and bounds every form
+submission: multipart asset uploads, and translation sources, which travel
+URL-encoded and grow in transit. A request over the limit is answered 413
+before it reaches the API, so keep the limit above the API's asset limit
+(`SNOWBLOG_MAX_ASSET_BYTES`, 5 MiB by default). `Containerfile.admin` sets it
+to `8M`; raise both together.
 
 ## Development
 
@@ -65,5 +73,5 @@ This app's code never names a specific deployment: no reverse proxy,
 identity provider, hosting platform, or hostname. Every fact about where and
 how it runs — the API it talks to, who may use it, where it is reachable —
 arrives as configuration. It is deployable standalone, wherever a caller can
-supply the six variables above and put a proxy in front of it that sets the
+supply the variables above and put a proxy in front of it that sets the
 identity header after authenticating the operator.

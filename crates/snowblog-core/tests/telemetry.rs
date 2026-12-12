@@ -40,6 +40,12 @@ fn telemetry_uses_only_bounded_labels_and_structured_sqlite_codes() {
             StoreOperation::GetAsset,
             StoreOperation::GetAssets,
             StoreOperation::ReplaceRender,
+            StoreOperation::GetPublished,
+            StoreOperation::ListPublished,
+            StoreOperation::GetPublishedAsset,
+            StoreOperation::GetPublishedAssets,
+            StoreOperation::ReplacePublishedRender,
+            StoreOperation::DiscardDraft,
         ] {
             record_store(
                 operation,
@@ -77,10 +83,16 @@ fn telemetry_uses_only_bounded_labels_and_structured_sqlite_codes() {
             "delete_asset",
             "delete_post",
             "delete_translation",
+            "discard_draft",
             "get_asset",
             "get_assets",
             "get_post",
+            "get_published",
+            "get_published_asset",
+            "get_published_assets",
             "list_posts",
+            "list_published",
+            "replace_published_render",
             "replace_render",
             "save_asset",
             "save_translation",
@@ -103,10 +115,16 @@ fn telemetry_uses_only_bounded_labels_and_structured_sqlite_codes() {
             "delete_asset",
             "delete_post",
             "delete_translation",
+            "discard_draft",
             "get_asset",
             "get_assets",
             "get_post",
+            "get_published",
+            "get_published_asset",
+            "get_published_assets",
             "list_posts",
+            "list_published",
+            "replace_published_render",
             "replace_render",
             "save_asset",
             "save_translation",
@@ -237,10 +255,16 @@ fn initialization_registers_every_alert_counter_series_at_zero() {
             "delete_asset",
             "delete_post",
             "delete_translation",
+            "discard_draft",
             "get_asset",
             "get_assets",
             "get_post",
+            "get_published",
+            "get_published_asset",
+            "get_published_assets",
             "list_posts",
+            "list_published",
+            "replace_published_render",
             "replace_render",
             "save_asset",
             "save_translation",
@@ -254,7 +278,7 @@ fn initialization_registers_every_alert_counter_series_at_zero() {
     );
     for (family, expected_series) in [
         ("snowblog_render_attempts_total", 9),
-        ("snowblog_sqlite_contention_total", 26),
+        ("snowblog_sqlite_contention_total", 38),
     ] {
         let samples = exposition
             .lines()
@@ -442,7 +466,7 @@ async fn content_counts_are_fixed_status_aggregates_and_schema_version_is_migrat
             archived: 1,
         }
     );
-    assert_eq!(store.schema_version().await.unwrap(), 1);
+    assert_eq!(store.schema_version().await.unwrap(), 2);
 }
 
 #[test]

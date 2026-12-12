@@ -22,18 +22,23 @@ export function createPreviewController<T>(
 			const value = await run(key, controller.signal);
 			if (requestGeneration === generation) onResult(value);
 		} finally {
-			inFlight = false;
-			if (requestGeneration === generation && queuedKey !== null) {
-				const next = queuedKey;
-				queuedKey = null;
-				void runRequest(next, onResult);
+			if (requestGeneration === generation) {
+				inFlight = false;
+				if (queuedKey !== null) {
+					const next = queuedKey;
+					queuedKey = null;
+					void runRequest(next, onResult);
+				}
 			}
 		}
 	}
 
 	return {
 		request(key, onResult) {
-			if (key === lastRequestedKey) return;
+			if (key === lastRequestedKey) {
+				queuedKey = null;
+				return;
+			}
 			if (inFlight) {
 				queuedKey = key;
 				return;

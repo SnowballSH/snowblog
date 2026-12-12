@@ -26,6 +26,27 @@ export interface TranslationFreshness {
 	language: string;
 	freshness: 'fresh' | 'stale' | 'missing';
 }
+export interface DraftChanges {
+	metadata: boolean;
+	translations: string[];
+	assets: boolean;
+}
+export interface PublishedTranslation {
+	language: string;
+	title: string;
+	description: string;
+}
+/** The copy public readers are served; saves never change it, publishing replaces it. */
+export interface AdminPublished {
+	revision: number;
+	promoted_at: string;
+	published_at: string | null;
+	default_language: string;
+	tags: string[];
+	translations: PublishedTranslation[];
+	assets: AssetRef[];
+	freshness: TranslationFreshness[];
+}
 export interface AdminPost {
 	id: string;
 	slug: string;
@@ -40,6 +61,9 @@ export interface AdminPost {
 	renders: AdminRender[];
 	assets: AssetRef[];
 	freshness: TranslationFreshness[];
+	published: AdminPublished | null;
+	has_unpublished_changes: boolean;
+	unpublished_changes: DraftChanges | null;
 }
 export interface Problem {
 	status: number;

@@ -21,7 +21,8 @@ COPY --from=build /src/node_modules node_modules
 
 USER snowadmin
 ENV NODE_ENV=production \
-    PORT=3000
+    PORT=3000 \
+    BODY_SIZE_LIMIT=8M
 
 EXPOSE 3000
 ENTRYPOINT ["node", "build"]

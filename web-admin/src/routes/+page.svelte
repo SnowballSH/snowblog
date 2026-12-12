@@ -47,7 +47,12 @@
 			<Panel class="flex flex-col gap-2">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<Link href={resolve(`posts/${post.slug}`)}>{post.slug}</Link>
-					<Badge tone={post.status === 'published' ? 'aurora' : 'neutral'}>{post.status}</Badge>
+					<div class="flex items-center gap-2">
+						{#if post.has_unpublished_changes}
+							<Badge tone="accent">unpublished changes</Badge>
+						{/if}
+						<Badge tone={post.status === 'published' ? 'aurora' : 'neutral'}>{post.status}</Badge>
+					</div>
 				</div>
 				<div class="flex flex-wrap gap-3 text-sm text-ink-muted">
 					<span>revision {post.revision}</span>
