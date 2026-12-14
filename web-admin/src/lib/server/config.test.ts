@@ -62,7 +62,15 @@ describe('loadConfig', () => {
 		});
 	}
 	it('throws on an empty token file', () => {
-		expect(() => loadConfig(env, () => '  \n')).toThrow('token');
+		expect(refusalOf(() => loadConfig(env, () => '  \n'))).toBe(
+			'SNOWBLOG_ADMIN_TOKEN_FILE: the file it names holds no token'
+		);
+	});
+	it('names only the variable and the errno code when the token file cannot be read', () => {
+		const load = () => loadConfig({ ...env, SNOWBLOG_ADMIN_TOKEN_FILE: '/run/gone' }, readFile);
+		expect(refusalOf(load)).toBe(
+			'SNOWBLOG_ADMIN_TOKEN_FILE: the file it names cannot be read (ENOENT)'
+		);
 	});
 	it('throws on an empty allowlist', () => {
 		expect(() => loadConfig({ ...env, ADMIN_ALLOWED_USERS: ' , ' }, readFile)).toThrow(

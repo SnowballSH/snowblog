@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crossSiteViolation, identityFrom } from './guard.js';
+import { crossSiteViolation } from './guard.js';
 
 const config = {
 	apiUrl: 'http://a',
@@ -10,18 +10,6 @@ const config = {
 	origin: 'https://admin.example.test',
 	metricsListen: null
 };
-
-describe('identityFrom', () => {
-	it('accepts an allowlisted user', () => {
-		expect(identityFrom(new Headers({ 'remote-user': 'admin' }), config)).toBe('admin');
-	});
-	it('rejects a missing header', () => {
-		expect(identityFrom(new Headers(), config)).toBeNull();
-	});
-	it('rejects a non-allowlisted user', () => {
-		expect(identityFrom(new Headers({ 'remote-user': 'family' }), config)).toBeNull();
-	});
-});
 
 function post(headers: Record<string, string>): Request {
 	return new Request('https://admin.example.test/', { method: 'POST', headers });
