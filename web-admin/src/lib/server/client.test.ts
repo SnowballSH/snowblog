@@ -6,6 +6,7 @@ const config = {
 	adminToken: 'tok',
 	identityHeader: 'remote-user',
 	allowedUsers: new Set(['a']),
+	proxySecretDigest: new Uint8Array(32),
 	origin: 'https://o.test',
 	metricsListen: null
 };

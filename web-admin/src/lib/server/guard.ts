@@ -1,11 +1,5 @@
 import type { AdminConfig } from './config.js';
 
-export function identityFrom(headers: Headers, config: AdminConfig): string | null {
-	const value = headers.get(config.identityHeader)?.trim();
-	if (!value) return null;
-	return config.allowedUsers.has(value) ? value : null;
-}
-
 export function crossSiteViolation(request: Request, config: AdminConfig): string | null {
 	if (request.method === 'GET' || request.method === 'HEAD') return null;
 
