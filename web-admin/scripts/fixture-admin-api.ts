@@ -25,11 +25,36 @@ const smokePost = {
 	unpublished_changes: null
 };
 
-export function startFixtureAdminApi(): { port: number; stop: () => void } {
+const PROXY_SECRET_HEADER = 'x-snowblog-admin-proxy-secret';
+const IDENTITY_HEADER = 'remote-user';
+const REQUESTS_PATH = '/__fixture/requests';
+
+export interface FixtureRequest {
+	path: string;
+	hasProxySecret: boolean;
+	hasIdentity: boolean;
+}
+
+export interface FixtureAdminApi {
+	port: number;
+	requests: () => readonly FixtureRequest[];
+	stop: () => void;
+}
+
+export function startFixtureAdminApi(): FixtureAdminApi {
+	const received: FixtureRequest[] = [];
 	const server = Bun.serve({
 		port: 0,
 		fetch(request) {
 			const url = new URL(request.url);
+			if (url.pathname === REQUESTS_PATH) {
+				return Response.json(received);
+			}
+			received.push({
+				path: url.pathname,
+				hasProxySecret: request.headers.has(PROXY_SECRET_HEADER),
+				hasIdentity: request.headers.has(IDENTITY_HEADER)
+			});
 			if (url.pathname === '/api/v1/admin/posts') {
 				return Response.json({ posts: [] });
 			}
@@ -42,7 +67,7 @@ export function startFixtureAdminApi(): { port: number; stop: () => void } {
 			);
 		}
 	});
-	return { port: server.port, stop: () => server.stop(true) };
+	return { port: server.port, requests: () => [...received], stop: () => server.stop(true) };
 }
 
 if (import.meta.main) {
