@@ -3,8 +3,13 @@ export interface AdminConfig {
 	adminToken: string;
 	identityHeader: string;
 	allowedUsers: ReadonlySet<string>;
+	proxySecretDigest: Uint8Array;
 	origin: string;
 	metricsListen: string | null;
+}
+
+export class ConfigError extends Error {
+	override readonly name = 'ConfigError';
 }
 
 function required(env: Record<string, string | undefined>, key: string): string {
@@ -32,6 +37,7 @@ export function loadConfig(
 		adminToken,
 		identityHeader: (env.ADMIN_IDENTITY_HEADER?.trim() || 'Remote-User').toLowerCase(),
 		allowedUsers,
+		proxySecretDigest: new Uint8Array(),
 		origin: required(env, 'ORIGIN'),
 		metricsListen: env.SNOWBLOG_ADMIN_METRICS_LISTEN?.trim() || null
 	};
