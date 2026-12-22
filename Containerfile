@@ -3,7 +3,7 @@ WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p snowblog
 
-FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG SOURCE_COMMIT=unknown
 LABEL org.opencontainers.image.source="https://github.com/SnowballSH/snowblog"
 LABEL org.opencontainers.image.revision="${SOURCE_COMMIT}"
