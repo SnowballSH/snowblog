@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { load } from './+page.server.js';
-import { PAGE_SIZE, type PostListPage } from '#lib/api/types.js';
+import { PAGE_SIZE, type Fetch, type PostListPage } from '#lib/api/types.js';
 
 function summaries(count: number) {
 	return Array.from({ length: count }, (_, i) => ({
@@ -18,7 +18,7 @@ function summaries(count: number) {
 function event(query: string, posts: unknown[]) {
 	return {
 		url: new URL(`http://web.test/${query}`),
-		fetch: (() => Promise.resolve(Response.json({ posts }))) as typeof fetch
+		fetch: (() => Promise.resolve(Response.json({ posts }))) as Fetch
 	} as never;
 }
 
@@ -56,7 +56,7 @@ describe('home load', () => {
 	it('rethrows upstream failures with their status', async () => {
 		const failing = {
 			url: new URL('http://web.test/'),
-			fetch: (() => Promise.reject(new Error('down'))) as typeof fetch
+			fetch: (() => Promise.reject(new Error('down'))) as Fetch
 		} as never;
 		await expect(load(failing)).rejects.toMatchObject({ status: 502 });
 	});

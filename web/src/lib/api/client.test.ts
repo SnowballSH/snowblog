@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, READ_TIMEOUT_MS, apiBase, fetchPost, fetchPostList } from './client.js';
-import { PAGE_SIZE, type PostSummary } from './types.js';
+import { PAGE_SIZE, type Fetch, type PostSummary } from './types.js';
 
 function summary(n: number): PostSummary {
 	return {
@@ -15,11 +15,11 @@ function summary(n: number): PostSummary {
 	};
 }
 
-function stubFetch(handler: (url: URL) => Response): typeof fetch {
+function stubFetch(handler: (url: URL) => Response): Fetch {
 	return (input) => Promise.resolve(handler(new URL(String(input))));
 }
 
-const hangUntilAborted: typeof fetch = (_input, init) =>
+const hangUntilAborted: Fetch = (_input, init) =>
 	new Promise((_resolve, reject) => {
 		const signal = init?.signal;
 		signal?.addEventListener('abort', () => reject(signal.reason));
@@ -156,7 +156,7 @@ describe('fetchPost', () => {
 	});
 
 	it('maps network failure onto a 502 ApiError', async () => {
-		const failing: typeof fetch = () => Promise.reject(new Error('conn refused'));
+		const failing: Fetch = () => Promise.reject(new Error('conn refused'));
 		const attempt = fetchPost(failing, 'post-1');
 		await expect(attempt).rejects.toBeInstanceOf(ApiError);
 		await expect(attempt).rejects.toMatchObject({ status: 502 });

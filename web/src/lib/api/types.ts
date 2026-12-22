@@ -1,3 +1,5 @@
+export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
 export const PAGE_SIZE = 10;
 
 export interface PostSummary {

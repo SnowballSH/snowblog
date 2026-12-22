@@ -34,7 +34,7 @@ function refuse(reason: IdentityRefusal, path: string): Response {
 	});
 }
 
-// adapter-node awaits init before it listens, but a rejection there would surface as a stack
+// adapter-bun awaits init before it listens, but a rejection there would surface as a stack
 // trace; exiting here gives one line and guarantees the port is never opened.
 function loadConfigOrExit(): AdminConfig {
 	try {
@@ -53,7 +53,7 @@ export const init: ServerInit = () => {
 	if (config.metricsListen) startMetricsServer(config.metricsListen);
 };
 
-// The client build under the base path's _app/ is served by adapter-node before this hook runs,
+// The client build under the base path's _app/ is served by adapter-bun before this hook runs,
 // so it needs no identity; it holds the dashboard's own code and never anything a user wrote.
 const authorize: Handle = async ({ event, resolve }) => {
 	if (event.url.pathname === HEALTH_PATH) return Response.json({ status: 'ok' });

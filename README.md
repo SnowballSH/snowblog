@@ -99,10 +99,21 @@ bun install
 SNOWBLOG_API_URL=http://127.0.0.1:8080 bun run dev
 ```
 
-`bun run build` produces an adapter-node server (`node build`);
+`bun run build` produces an adapter-bun server (`bun ./build`);
 `Containerfile.web` packages it together with the production
 `node_modules`. `dependencies` in `web/package.json` and
 `web-admin/package.json` lists only what the built server loads from
 `node_modules` at runtime; everything the build bundles is a
 `devDependency`. See `web/README.md` for configuration and
 the single-origin deployment contract.
+
+Both SvelteKit apps install, build, test and run on Bun 1.5.0; Node.js is not
+needed. To move to another version, change `packageManager` and `engines.bun`
+in both `package.json` files, which CI reads, and the image tags and digests in
+`Containerfile.web` and `Containerfile.admin`. `bunfig.toml` in each app runs
+every package script on Bun, whatever interpreter a tool's shebang names.
+
+Both apps set the adapter's `idleTimeout` to 255 seconds, Bun's maximum. Bun
+closes a silent connection after 10 seconds by default, even while a request is
+still waiting for the snowblog API, and a reverse proxy may reuse an idle
+connection for longer than that. `CONNECTION_IDLE_TIMEOUT` overrides it.

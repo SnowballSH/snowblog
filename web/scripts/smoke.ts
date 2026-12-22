@@ -6,7 +6,7 @@ const METRICS_PORT = PORT + 1;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 
 const api = startFixtureApi();
-const server = spawn('node', ['build'], {
+const server = spawn(process.execPath, ['./build'], {
 	env: {
 		...process.env,
 		NODE_ENV: 'production',

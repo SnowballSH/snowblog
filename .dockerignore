@@ -8,3 +8,6 @@ LICENSE-*
 web/node_modules
 web/.svelte-kit
 web/build
+web-admin/node_modules
+web-admin/.svelte-kit
+web-admin/build

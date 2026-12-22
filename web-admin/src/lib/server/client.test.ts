@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AdminApi, ApiError, MUTATION_TIMEOUT_MS, READ_TIMEOUT_MS } from './client.js';
+import { AdminApi, ApiError, type Fetch, MUTATION_TIMEOUT_MS, READ_TIMEOUT_MS } from './client.js';
 
 const config = {
 	apiUrl: 'http://api.test',
@@ -25,7 +25,7 @@ function htmlResponse(status: number, body: string): Response {
 	});
 }
 
-const hangUntilAborted: typeof fetch = (_input, init) =>
+const hangUntilAborted: Fetch = (_input, init) =>
 	new Promise((_resolve, reject) => {
 		const signal = init?.signal;
 		signal?.addEventListener('abort', () => reject(signal.reason));

@@ -47,7 +47,7 @@ const baseEnv: Env = {
 	SNOWBLOG_ADMIN_METRICS_LISTEN: `127.0.0.1:${METRICS_PORT}`
 };
 
-const server = spawn('node', ['build'], { env: baseEnv, stdio: 'inherit' });
+const server = spawn(process.execPath, ['./build'], { env: baseEnv, stdio: 'inherit' });
 
 let cleanedUp = false;
 function cleanup(): void {
@@ -124,7 +124,7 @@ async function expectRefusedStart(
 	mustName: string,
 	mustNotContain: readonly string[]
 ): Promise<void> {
-	const child = spawn('node', ['build'], {
+	const child = spawn(process.execPath, ['./build'], {
 		env: { ...env, PORT: String(PORT + 2) },
 		stdio: ['ignore', 'pipe', 'pipe']
 	});
@@ -210,13 +210,13 @@ if (clientAsset === undefined) {
 await stop(server);
 
 await expectRefusedStart(
-	'node build without ADMIN_ALLOWED_USERS',
+	'server without ADMIN_ALLOWED_USERS',
 	envWithout('ADMIN_ALLOWED_USERS'),
 	'ADMIN_ALLOWED_USERS',
 	[proxySecret]
 );
 await expectRefusedStart(
-	'node build without ADMIN_PROXY_SECRET_FILE',
+	'server without ADMIN_PROXY_SECRET_FILE',
 	envWithout('ADMIN_PROXY_SECRET_FILE'),
 	'ADMIN_PROXY_SECRET_FILE',
 	[
@@ -228,7 +228,7 @@ await expectRefusedStart(
 	]
 );
 await expectRefusedStart(
-	'node build with a proxy secret shorter than 32 characters',
+	'server with a proxy secret shorter than 32 characters',
 	{ ...baseEnv, ADMIN_PROXY_SECRET_FILE: shortSecretFile },
 	'ADMIN_PROXY_SECRET_FILE',
 	[SHORT_SECRET_MARKER]
