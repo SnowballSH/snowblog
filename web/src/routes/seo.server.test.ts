@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { GET as robots } from './robots.txt/+server.js';
 import { GET as sitemap } from './sitemap.xml/+server.js';
-import { PAGE_SIZE } from '#lib/api/types.js';
+import { type Fetch, PAGE_SIZE } from '#lib/api/types.js';
 
 function summary(n: number, languages: string[] = ['en']) {
 	return {
@@ -43,7 +43,7 @@ describe('sitemap.xml', () => {
 			const url = new URL(String(input));
 			const offset = Number(url.searchParams.get('offset'));
 			return Promise.resolve(Response.json({ posts: offset === 0 ? pageOne : pageTwo }));
-		}) as typeof fetch;
+		}) as Fetch;
 
 		const response = await sitemap({
 			url: new URL('https://blog.test/sitemap.xml'),

@@ -14,6 +14,8 @@ export class ApiError extends Error {
 	}
 }
 
+export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
 interface RequestOptions {
 	revision?: number;
 	json?: unknown;
@@ -40,9 +42,9 @@ function timeoutProblem(timeoutMs: number): Problem {
 
 export class AdminApi {
 	private readonly config: AdminConfig;
-	private readonly fetchFn: typeof fetch;
+	private readonly fetchFn: Fetch;
 
-	constructor(config: AdminConfig, fetchFn: typeof fetch = fetch) {
+	constructor(config: AdminConfig, fetchFn: Fetch = fetch) {
 		this.config = config;
 		this.fetchFn = fetchFn;
 	}

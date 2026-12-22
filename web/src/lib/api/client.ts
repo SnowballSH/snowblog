@@ -1,4 +1,10 @@
-import { PAGE_SIZE, type PostDetail, type PostListPage, type PostSummary } from './types.js';
+import {
+	PAGE_SIZE,
+	type Fetch,
+	type PostDetail,
+	type PostListPage,
+	type PostSummary
+} from './types.js';
 
 export const READ_TIMEOUT_MS = 10_000;
 
@@ -30,7 +36,7 @@ function transportError(path: string, cause: unknown): ApiError {
 		: new ApiError(502, `snowblog API unreachable: ${String(cause)}`);
 }
 
-async function requestJson<T>(fetchFn: typeof fetch, path: string): Promise<T> {
+async function requestJson<T>(fetchFn: Fetch, path: string): Promise<T> {
 	let response: Response;
 	try {
 		response = await fetchFn(`${apiBase()}${path}`, {
@@ -49,7 +55,7 @@ async function requestJson<T>(fetchFn: typeof fetch, path: string): Promise<T> {
 	}
 }
 
-export async function fetchPostList(fetchFn: typeof fetch, page: number): Promise<PostListPage> {
+export async function fetchPostList(fetchFn: Fetch, page: number): Promise<PostListPage> {
 	if (!Number.isInteger(page) || page < 1) {
 		throw new ApiError(404, `no such page: ${page}`);
 	}
@@ -66,7 +72,7 @@ export async function fetchPostList(fetchFn: typeof fetch, page: number): Promis
 }
 
 export async function fetchPost(
-	fetchFn: typeof fetch,
+	fetchFn: Fetch,
 	slug: string,
 	language?: string
 ): Promise<PostDetail> {

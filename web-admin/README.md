@@ -35,12 +35,12 @@ a readable, non-empty token file and a readable proxy-secret file of at least
 `snowblog-admin cannot start: <reason>`, naming the variable at fault and never
 anything read from a file, and exits with status 1 before it opens its port.
 
-`BODY_SIZE_LIMIT` is read by the adapter-node server and bounds every form
+`BODY_SIZE_LIMIT` is read by the adapter-bun server and bounds every form
 submission: multipart asset uploads, and translation sources, which travel
-URL-encoded and grow in transit. A request over the limit is answered 413
-before it reaches the API, so keep the limit above the API's asset limit
-(`SNOWBLOG_MAX_ASSET_BYTES`, 5 MiB by default). `Containerfile.admin` sets it
-to `8M`; raise both together.
+URL-encoded and grow in transit. Bun answers a request over the limit with an
+empty 413 before it reaches the app or the API, so keep the limit above the
+API's asset limit (`SNOWBLOG_MAX_ASSET_BYTES`, 5 MiB by default).
+`Containerfile.admin` sets it to `8M`; raise both together.
 
 ## Development
 
@@ -105,7 +105,7 @@ loopback, or on a private network, is not the boundary: anything that can reach
 the port without the secret gets `401`.
 
 The client build under `/blogs/_app/` (the dashboard's scripts, styles and
-Typst grammar WASM) is served by the adapter-node server before `handle` runs,
+Typst grammar WASM) is served by the adapter-bun server before `handle` runs,
 so it needs neither header. It holds no post data, and nothing a user wrote may
 be put there.
 

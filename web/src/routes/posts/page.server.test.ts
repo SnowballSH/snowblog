@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { load } from './[slug]/+page.server.js';
-import type { PostDetail } from '#lib/api/types.js';
+import type { Fetch, PostDetail } from '#lib/api/types.js';
 
 const detail: PostDetail = {
 	id: 'id-1',
@@ -26,7 +26,7 @@ function event(query: string, response: () => Response | Promise<Response>) {
 	return {
 		params: { slug: 'my-post' },
 		url: new URL(`http://web.test/posts/my-post${query}`),
-		fetch: (() => Promise.resolve(response())) as typeof fetch
+		fetch: (() => Promise.resolve(response())) as Fetch
 	} as never;
 }
 
